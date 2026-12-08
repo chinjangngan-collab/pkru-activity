@@ -1,0 +1,2712 @@
+/**
+ * ศูนย์กลางจัดการข้อมูล ตรรกะการตรวจสอบ และการเชื่อมต่อ Storage/API
+ * รองรับทั้งโหมดเชื่อมต่อ Local Server (data/db.json) และโหมดทำงานในเบราว์เซอร์ (localStorage)
+ */
+(function (global) {
+  'use strict';
+
+  const CFG = global.APP_CONFIG;
+
+  /**
+   * ป้องกัน XSS เมื่อนำข้อความมาแสดงผลใน HTML
+   */
+  function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  /**
+   * ฟังก์ชันคำนวณ SHA-256 แบบ Pure JS เพื่อให้ทำงานได้ทั้งบน http:// และ file://
+   */
+  function sha256(ascii) {
+    function rightRotate(value, amount) {
+      return (value >>> amount) | (value << (32 - amount));
+    }
+    const mathPow = Math.pow;
+    const maxWord = mathPow(2, 32);
+    let result = '';
+
+    let hash = sha256.h = sha256.h || [];
+    const k = sha256.k = sha256.k || [];
+    let primeCounter = k.length;
+    const isComposite = {};
+
+    for (let candidate = 2; primeCounter < 64; candidate++) {
+      if (!isComposite[candidate]) {
+        for (let i = 0; i < 313; i += candidate) {
+          isComposite[i] = candidate;
+        }
+        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+      }
+    }
+
+    const utf8 = unescape(encodeURIComponent(String(ascii || '')));
+    const len = utf8.length;
+    const bitLen = len * 8;
+    const totalWords = (((bitLen + 64) >> 9) + 1) << 4;
+    const words = [];
+    for (let i = 0; i < totalWords; i++) {
+      words[i] = 0;
+    }
+    for (let i = 0; i < len; i++) {
+      words[i >> 2] |= (utf8.charCodeAt(i) & 0xff) << ((3 - (i % 4)) * 8);
+    }
+    words[bitLen >> 5] |= 0x80 << (24 - (bitLen % 32));
+    words[totalWords - 1] = bitLen;
+
+    const h = hash.slice(0, 8);
+    for (let j = 0; j < words.length; j += 16) {
+      const w = words.slice(j, j + 16);
+      const oldHash = h.slice(0);
+      for (let i = 0; i < 64; i++) {
+        const w15 = w[i - 15], w2 = w[i - 2];
+        const a = h[0], e = h[4];
+        const temp1 =
+          h[7] +
+          (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
+          ((e & h[5]) ^ ((~e) & h[6])) +
+          k[i] +
+          (w[i] =
+            i < 16
+              ? w[i]
+              : (w[i - 16] +
+                  (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                  w[i - 7] +
+                  (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
+                0);
+        const temp2 =
+          (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
+          ((a & h[1]) ^ (a & h[2]) ^ (h[1] & h[2]));
+        h[7] = h[6];
+        h[6] = h[5];
+        h[5] = h[4];
+        h[4] = (h[3] + temp1) | 0;
+        h[3] = h[2];
+        h[2] = h[1];
+        h[1] = h[0];
+        h[0] = (temp1 + temp2) | 0;
+      }
+      for (let i = 0; i < 8; i++) {
+        h[i] = (h[i] + oldHash[i]) | 0;
+      }
+    }
+    for (let i = 0; i < 8; i++) {
+      for (let j = 3; j >= 0; j--) {
+        const b = (h[i] >> (j * 8)) & 255;
+        result += (b < 16 ? '0' : '') + b.toString(16);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * ตรวจสอบรูปแบบอีเมลมหาวิทยาลัย (บังคับ @pkru.ac.th หรือโดเมนย่อยของมหาวิทยาลัย)
+   */
+  function isUniversityEmail(email, allowedDomains) {
+    const clean = String(email || '').trim().toLowerCase();
+    const match = clean.match(/^[a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)+)$/);
+    if (!match) return false;
+    const domain = match[1];
+    const domains = (allowedDomains && allowedDomains.length ? allowedDomains : CFG.ALLOWED_EMAIL_DOMAINS)
+      .map((d) => String(d).trim().toLowerCase())
+      .filter(Boolean);
+    return domains.some((d) => domain === d || domain.endsWith('.' + d));
+  }
+
+  function normalizePhoneNumber(phone) {
+    let clean = String(phone || '').replace(/[\s\-().]+/g, '').trim();
+    if (/^\+66\d{8,9}$/.test(clean)) {
+      clean = '0' + clean.slice(3);
+    }
+    return clean;
+  }
+
+  function isValidPhoneNumber(phone) {
+    return /^0\d{8,9}$/.test(normalizePhoneNumber(phone));
+  }
+
+  /**
+   * ตรวจสอบรูปโปรไฟล์ว่ามีการอัปโหลดจริงและเป็น Data URL รูปภาพที่ถูกต้อง
+   */
+  function isValidProfileImage(dataUrl) {
+    if (typeof dataUrl !== 'string') return false;
+    return /^data:image\/(jpeg|jpg|png|webp|gif|svg\+xml);base64,/i.test(dataUrl) ||
+      /^data:image\/svg\+xml;charset=utf-8,/i.test(dataUrl);
+  }
+
+  /**
+   * แปลงไฟล์รูปภาพที่อัปโหลดให้เป็นรูปสี่เหลี่ยมจัตุรัสขนาดพอเหมาะ (320x320 JPEG)
+   */
+  function processProfileImage(file) {
+    return new Promise((resolve, reject) => {
+      if (!file) {
+        reject(new Error('กรุณาเลือกรูปโปรไฟล์'));
+        return;
+      }
+      const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+      if (!allowedTypes.includes(file.type)) {
+        reject(new Error('รองรับเฉพาะไฟล์รูปภาพ JPG, PNG, WebP หรือ GIF เท่านั้น'));
+        return;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        reject(new Error('ขนาดไฟล์รูปภาพต้องไม่เกิน 10 MB'));
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('ไฟล์ที่เลือกไม่ใช่รูปภาพที่สมบูรณ์'));
+        img.onload = () => {
+          const size = 320;
+          const canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, size, size);
+
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+
+          const output = canvas.toDataURL('image/jpeg', 0.86);
+          resolve(output);
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function roundHours(num) {
+    const parsed = Number(num);
+    if (!Number.isFinite(parsed)) return 0;
+    return Math.round(parsed * 100) / 100;
+  }
+
+  function getRecordStatusMeta(status) {
+    if (status === 'registered') {
+      return {
+        label: '2. อนุมัติสมัครแล้ว (รอเช็คชื่อจบงาน)',
+        shortLabel: 'รอเช็คชื่อจบงาน',
+        badgeClass: 'badge-blue'
+      };
+    }
+    if (status === 'approved') {
+      return {
+        label: '✓ เช็คชื่อจบงานแล้ว',
+        shortLabel: 'เช็คชื่อจบงานแล้ว',
+        badgeClass: 'badge-success'
+      };
+    }
+    if (status === 'rejected') {
+      return {
+        label: 'ไม่อนุมัติ / ไม่ผ่าน',
+        shortLabel: 'ไม่อนุมัติ',
+        badgeClass: 'badge-danger'
+      };
+    }
+    return {
+      label: '1. รออนุมัติสมัคร',
+      shortLabel: 'รออนุมัติสมัคร',
+      badgeClass: 'badge-warning'
+    };
+  }
+
+  function formatDateTimeThai(isoStr) {
+    if (!isoStr) return '-';
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return escapeHtml(isoStr);
+    const months = [
+      'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+      'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
+    ];
+    const beYear = d.getFullYear() < 2400 ? d.getFullYear() + 543 : d.getFullYear();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${d.getDate()} ${months[d.getMonth()]} ${beYear} เวลา ${hh}:${mm} น.`;
+  }
+
+  function formatDurationMinutesThai(totalMinutes) {
+    const mins = parseInt(totalMinutes, 10) || 0;
+    if (mins <= 0) return 'ถาวร';
+    const d = Math.floor(mins / 1440);
+    const rem = mins % 1440;
+    const h = Math.floor(rem / 60);
+    const m = rem % 60;
+    const parts = [];
+    if (d > 0) parts.push(`${d} วัน`);
+    if (h > 0) parts.push(`${h} ชั่วโมง`);
+    if (m > 0) parts.push(`${m} นาที`);
+    return parts.join(' ');
+  }
+
+  function formatBanDurationText(student) {
+    if (!student || !student.isBanned) return 'ปกติ';
+    const mins = parseInt(student.banMinutes, 10) || ((parseInt(student.banDays, 10) || 0) * 1440);
+    if (student.banUntil) {
+      const untilText = formatDateTimeThai(student.banUntil);
+      return mins > 0 ? `แบน ${formatDurationMinutesThai(mins)} (ถึง ${untilText})` : `ถึง ${untilText}`;
+    }
+    return 'แบนถาวร';
+  }
+
+  function getStudentBanMessage(student) {
+    const reason = student && student.banReason ? String(student.banReason).trim() : '';
+    const mins = student ? (parseInt(student.banMinutes, 10) || ((parseInt(student.banDays, 10) || 0) * 1440)) : 0;
+    const durationText = student && student.banUntil
+      ? (mins > 0
+          ? `แบน ${formatDurationMinutesThai(mins)} (ปลดแบนอัตโนมัติ ${formatDateTimeThai(student.banUntil)})`
+          : `ปลดแบนอัตโนมัติ ${formatDateTimeThai(student.banUntil)}`)
+      : 'แบนถาวร';
+    if (reason) {
+      return `ไม่สามารถสมัครกิจกรรมได้: บัญชีของท่านถูกแบน (${durationText}) เหตุผล: ${reason} — กรุณาติดต่องานบริการและสวัสดิการนักศึกษา`;
+    }
+    return `ไม่สามารถสมัครกิจกรรมได้: บัญชีของท่านถูกแบน (${durationText}) — กรุณาติดต่องานบริการและสวัสดิการนักศึกษา`;
+  }
+
+  function formatHours(num) {
+    const val = roundHours(num);
+    return Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, '');
+  }
+
+  function formatSemesterLabel(term, academicYear, fallbackLabel) {
+    const cleanTerm = String(term || '').trim();
+    const cleanYear = String(academicYear || '').trim();
+    const cleanFallback = String(fallbackLabel || '').trim();
+
+    let termText = '';
+    if (cleanTerm === '1') termText = 'เทอม 1';
+    else if (cleanTerm === '2') termText = 'เทอม 2';
+    else if (cleanTerm) termText = cleanTerm;
+
+    if (termText && cleanYear) return `${termText} ปีการศึกษา ${cleanYear}`;
+    if (termText) return termText;
+    if (cleanYear) return `ปีการศึกษา ${cleanYear}`;
+    return cleanFallback;
+  }
+
+  function inferSemesterFromDate(dateText) {
+    const clean = String(dateText || '').trim();
+    let y = 0;
+    let m = 0;
+    const match = clean.match(/^(\d{4})-(\d{2})/);
+    if (match) {
+      y = parseInt(match[1], 10);
+      m = parseInt(match[2], 10);
+    } else {
+      const now = new Date();
+      y = now.getFullYear();
+      m = now.getMonth() + 1;
+    }
+    const beYear = y < 2400 ? y + 543 : y;
+    let semesterTerm = '1';
+    let academicYear = String(beYear);
+    if (m >= 5 && m <= 10) {
+      semesterTerm = '1';
+      academicYear = String(beYear);
+    } else if (m >= 11) {
+      semesterTerm = '2';
+      academicYear = String(beYear);
+    } else {
+      semesterTerm = '2';
+      academicYear = String(beYear - 1);
+    }
+    return {
+      semesterTerm,
+      academicYear,
+      label: formatSemesterLabel(semesterTerm, academicYear, '')
+    };
+  }
+
+  function getActivityTermLabel(act, settings) {
+    if (act) {
+      const direct = String(act.termLabel || '').trim();
+      if (direct) return direct;
+      const fromParts = formatSemesterLabel(act.semesterTerm, act.academicYear, '');
+      if (fromParts) return fromParts;
+      if (act.date) return inferSemesterFromDate(act.date).label;
+    }
+    const setLabel = settings ? String(settings.currentSemester || '').trim() : '';
+    return setLabel || inferSemesterFromDate('').label;
+  }
+
+  function getRecordTermLabel(rec, settings) {
+    if (!rec) {
+      const setLabel = settings ? String(settings.currentSemester || '').trim() : '';
+      return setLabel || inferSemesterFromDate('').label;
+    }
+    if (rec.termArchived) {
+      const archived = String(rec.archivedTermLabel || '').trim();
+      if (archived) return archived;
+    }
+    const direct = String(rec.termLabel || '').trim();
+    if (direct) return direct;
+    const fromParts = formatSemesterLabel(rec.semesterTerm, rec.academicYear, '');
+    if (fromParts) return fromParts;
+    if (!rec.termArchived && settings && String(settings.currentSemester || '').trim()) {
+      return String(settings.currentSemester).trim();
+    }
+    return inferSemesterFromDate(rec.date || rec.createdAt || '').label;
+  }
+
+  function todayIso() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function extractStartMinutes(timeStr) {
+    const m = String(timeStr || '').match(/(\d{1,2})\s*[:.]\s*(\d{2})/);
+    if (!m) return 9999;
+    return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+  }
+
+  function compareActivitiesUpcoming(a, b, todayStr) {
+    const today = todayStr || todayIso();
+    const dateA = String((a && a.date) || '').slice(0, 10);
+    const dateB = String((b && b.date) || '').slice(0, 10);
+
+    const aUpcoming = Boolean(dateA && dateA >= today && a.status !== 'completed');
+    const bUpcoming = Boolean(dateB && dateB >= today && b.status !== 'completed');
+
+    if (aUpcoming !== bUpcoming) {
+      return aUpcoming ? -1 : 1;
+    }
+
+    if (aUpcoming && bUpcoming) {
+      const dateCmp = dateA.localeCompare(dateB);
+      if (dateCmp !== 0) return dateCmp;
+      const timeCmp = extractStartMinutes(a.time) - extractStartMinutes(b.time);
+      if (timeCmp !== 0) return timeCmp;
+      if (a.status !== b.status) {
+        if (a.status === 'open') return -1;
+        if (b.status === 'open') return 1;
+      }
+      return String(a.title || '').localeCompare(String(b.title || ''), 'th');
+    }
+
+    if (dateA && dateB && dateA !== dateB) {
+      return dateB.localeCompare(dateA);
+    }
+    if (dateA !== dateB) return dateA ? -1 : 1;
+    const timeCmp = extractStartMinutes(a && a.time) - extractStartMinutes(b && b.time);
+    if (timeCmp !== 0) return timeCmp;
+    return String((b && b.createdAt) || '').localeCompare(String((a && a.createdAt) || ''));
+  }
+
+  function sortActivitiesUpcoming(list, todayStr) {
+    const today = todayStr || todayIso();
+    return (Array.isArray(list) ? list.slice() : []).sort((a, b) =>
+      compareActivitiesUpcoming(a, b, today)
+    );
+  }
+
+  function formatDateThai(dateStr) {
+    if (!dateStr) return '-';
+    const months = [
+      'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+      'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
+    ];
+    const parts = String(dateStr).slice(0, 10).split('-');
+    if (parts.length !== 3) return escapeHtml(dateStr);
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10);
+    const d = parseInt(parts[2], 10);
+    if (!y || !m || !d || m < 1 || m > 12) return escapeHtml(dateStr);
+    const beYear = y < 2400 ? y + 543 : y;
+    return `${d} ${months[m - 1]} ${beYear}`;
+  }
+
+  function generateId(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  /**
+   * โครงสร้างฐานข้อมูลเริ่มต้นสำหรับเปิดใช้งานครั้งแรก
+   */
+  function createSeedDatabase() {
+    const defaultAdminHash = sha256('1223');
+    const defSem = inferSemesterFromDate('');
+
+    return {
+      settings: {
+        allowedDomains: CFG.ALLOWED_EMAIL_DOMAINS.slice(),
+        adminUsername: 'admin@pkru.ac.th',
+        adminDisplayName: 'เจ้าหน้าที่งานบริการและสวัสดิการนักศึกษา',
+        adminPasswordHash: defaultAdminHash,
+        semesterTerm: defSem.semesterTerm,
+        academicYear: defSem.academicYear,
+        currentSemester: defSem.label,
+        lastHoursResetAt: '',
+        termResetCount: 0
+      },
+      students: [],
+      activities: [],
+      records: []
+    };
+  }
+
+  function syncSemesterMetadata(db) {
+    if (!db || !db.settings) return false;
+    let dirty = false;
+    const defSem = inferSemesterFromDate('');
+
+    let curTerm = String(db.settings.semesterTerm || '').trim();
+    let curYear = String(db.settings.academicYear || '').trim();
+    if (curTerm !== '1' && curTerm !== '2') {
+      curTerm = defSem.semesterTerm;
+      db.settings.semesterTerm = curTerm;
+      dirty = true;
+    }
+    if (!/^\d{4}$/.test(curYear)) {
+      curYear = defSem.academicYear;
+      db.settings.academicYear = curYear;
+      dirty = true;
+    }
+    const expectedCurLabel = formatSemesterLabel(curTerm, curYear, '');
+    if (db.settings.currentSemester !== expectedCurLabel) {
+      db.settings.currentSemester = expectedCurLabel;
+      dirty = true;
+    }
+
+    const actMap = new Map();
+    (db.activities || []).forEach((a) => {
+      let aTerm = String(a.semesterTerm || '').trim();
+      let aYear = String(a.academicYear || '').trim();
+      if ((aTerm !== '1' && aTerm !== '2') || !/^\d{4}$/.test(aYear)) {
+        const infA = inferSemesterFromDate(a.date || '');
+        if (aTerm !== '1' && aTerm !== '2') {
+          aTerm = infA.semesterTerm;
+          a.semesterTerm = aTerm;
+          dirty = true;
+        }
+        if (!/^\d{4}$/.test(aYear)) {
+          aYear = infA.academicYear;
+          a.academicYear = aYear;
+          dirty = true;
+        }
+      }
+      const aLabel = formatSemesterLabel(aTerm, aYear, '');
+      if (a.termLabel !== aLabel) {
+        a.termLabel = aLabel;
+        dirty = true;
+      }
+      actMap.set(a.id, a);
+    });
+
+    (db.records || []).forEach((r) => {
+      const linkedAct = r.activityId ? actMap.get(r.activityId) : null;
+      let rTerm = String(r.semesterTerm || '').trim();
+      let rYear = String(r.academicYear || '').trim();
+      if (rTerm !== '1' && rTerm !== '2') {
+        rTerm = (linkedAct && linkedAct.semesterTerm) || inferSemesterFromDate(r.date || r.createdAt || '').semesterTerm;
+        r.semesterTerm = rTerm;
+        dirty = true;
+      }
+      if (!/^\d{4}$/.test(rYear)) {
+        rYear = (linkedAct && linkedAct.academicYear) || inferSemesterFromDate(r.date || r.createdAt || '').academicYear;
+        r.academicYear = rYear;
+        dirty = true;
+      }
+      const rLabel = formatSemesterLabel(rTerm, rYear, '');
+      if (!r.termLabel) {
+        r.termLabel = rLabel;
+        dirty = true;
+      }
+      if (r.termArchived && !r.archivedTermLabel) {
+        r.archivedTermLabel = r.termLabel || rLabel;
+        dirty = true;
+      }
+    });
+
+    return dirty;
+  }
+
+  function syncExpiredBansInDb(db) {
+    if (!db || !Array.isArray(db.students)) return [];
+    const changedIds = [];
+    db.students.forEach((s) => {
+      if (s.isBanned && s.banUntil) {
+        const untilMs = Date.parse(s.banUntil);
+        if (!Number.isNaN(untilMs) && Date.now() >= untilMs) {
+          s.isBanned = false;
+          s.banReason = '';
+          s.bannedAt = '';
+          s.banDays = 0;
+          s.banMinutes = 0;
+          s.banUntil = '';
+          changedIds.push(s.id);
+        }
+      }
+    });
+    return changedIds;
+  }
+
+  function normalizeSupabaseUrl(rawUrl) {
+    return String(rawUrl || '')
+      .trim()
+      .replace(/\/rest\/v1\/?$/i, '')
+      .replace(/\/+$/, '');
+  }
+
+  function getConfiguredSupabase() {
+    let override = null;
+    try {
+      const raw = CFG.SUPABASE_OVERRIDE_KEY && global.localStorage
+        ? global.localStorage.getItem(CFG.SUPABASE_OVERRIDE_KEY)
+        : '';
+      if (raw) override = JSON.parse(raw);
+    } catch (_e) {
+      override = null;
+    }
+    const ovUrl = override && override.url ? normalizeSupabaseUrl(override.url) : '';
+    const ovKey = override && override.anonKey ? String(override.anonKey).trim() : '';
+    if (ovUrl && ovKey) {
+      return { url: ovUrl, anonKey: ovKey, source: 'override' };
+    }
+    const cfgUrl = normalizeSupabaseUrl(CFG.SUPABASE_URL);
+    const cfgKey = String(CFG.SUPABASE_ANON_KEY || '').trim();
+    if (cfgUrl && cfgKey) {
+      return { url: cfgUrl, anonKey: cfgKey, source: 'config' };
+    }
+    return { url: '', anonKey: '', source: 'none' };
+  }
+
+  function mapRowToSettings(row, fallbackSeed) {
+    const base = (fallbackSeed && fallbackSeed.settings) || createSeedDatabase().settings;
+    if (!row) return { ...base };
+    let domains = base.allowedDomains;
+    if (Array.isArray(row.allowed_domains) && row.allowed_domains.length) {
+      domains = row.allowed_domains;
+    } else if (typeof row.allowed_domains === 'string') {
+      try {
+        const parsed = JSON.parse(row.allowed_domains);
+        if (Array.isArray(parsed) && parsed.length) domains = parsed;
+      } catch (_e) {
+        // keep default
+      }
+    }
+    return {
+      allowedDomains: domains,
+      adminUsername: row.admin_username || base.adminUsername,
+      adminDisplayName: row.admin_display_name || base.adminDisplayName,
+      adminPasswordHash: row.admin_password_hash || base.adminPasswordHash,
+      semesterTerm: row.semester_term || '',
+      academicYear: row.academic_year || '',
+      currentSemester: row.current_semester || '',
+      lastHoursResetAt: row.last_hours_reset_at || '',
+      termResetCount: parseInt(row.term_reset_count, 10) || 0
+    };
+  }
+
+  function mapSettingsToRow(s) {
+    return {
+      id: 'main',
+      allowed_domains: Array.isArray(s.allowedDomains) ? s.allowedDomains : CFG.ALLOWED_EMAIL_DOMAINS.slice(),
+      admin_username: s.adminUsername || 'admin@pkru.ac.th',
+      admin_display_name: s.adminDisplayName || 'เจ้าหน้าที่งานบริการและสวัสดิการนักศึกษา',
+      admin_password_hash: s.adminPasswordHash || sha256('1223'),
+      semester_term: s.semesterTerm || '',
+      academic_year: s.academicYear || '',
+      current_semester: s.currentSemester || '',
+      last_hours_reset_at: s.lastHoursResetAt || '',
+      term_reset_count: parseInt(s.termResetCount, 10) || 0,
+      updated_at: new Date().toISOString()
+    };
+  }
+
+  function mapRowToStudent(row) {
+    return {
+      id: row.id,
+      studentId: row.student_id || '',
+      fullName: row.full_name || '',
+      email: row.email || '',
+      phone: row.phone || '',
+      faculty: row.faculty || '',
+      major: row.major || '',
+      year: row.year || '1',
+      hours: roundHours(row.hours || 0),
+      manualHoursOffset: roundHours(row.manual_hours_offset || 0),
+      avatar: row.avatar || '',
+      isBanned: Boolean(row.is_banned),
+      banReason: row.ban_reason || '',
+      bannedAt: row.banned_at || '',
+      banDays: parseInt(row.ban_days, 10) || 0,
+      banMinutes: parseInt(row.ban_minutes, 10) || 0,
+      banUntil: row.ban_until || '',
+      passwordHash: row.password_hash || '',
+      createdAt: row.created_at || new Date().toISOString()
+    };
+  }
+
+  function mapStudentToRow(s) {
+    return {
+      id: s.id,
+      student_id: s.studentId,
+      full_name: s.fullName,
+      email: s.email,
+      phone: s.phone || '',
+      faculty: s.faculty,
+      major: s.major,
+      year: String(s.year || '1'),
+      avatar: s.avatar || '',
+      password_hash: s.passwordHash || '',
+      hours: roundHours(s.hours || 0),
+      manual_hours_offset: roundHours(s.manualHoursOffset || 0),
+      is_banned: Boolean(s.isBanned),
+      ban_reason: s.banReason || '',
+      banned_at: s.bannedAt || '',
+      ban_days: parseInt(s.banDays, 10) || 0,
+      ban_minutes: parseInt(s.banMinutes, 10) || 0,
+      ban_until: s.banUntil || '',
+      created_at: s.createdAt || new Date().toISOString()
+    };
+  }
+
+  function mapRowToActivity(row) {
+    return {
+      id: row.id,
+      title: row.title || '',
+      category: row.category || CFG.ACTIVITY_CATEGORIES[0],
+      date: row.date || todayIso(),
+      time: row.time || '',
+      location: row.location || '',
+      hours: roundHours(row.hours || 0),
+      maxParticipants: parseInt(row.max_participants, 10) || 0,
+      status: row.status || 'open',
+      semesterTerm: row.semester_term || '',
+      academicYear: row.academic_year || '',
+      termLabel: row.term_label || '',
+      autoClosedFull: Boolean(row.auto_closed_full),
+      description: row.description || '',
+      createdAt: row.created_at || new Date().toISOString()
+    };
+  }
+
+  function mapActivityToRow(a) {
+    return {
+      id: a.id,
+      title: a.title,
+      category: a.category,
+      date: a.date || todayIso(),
+      time: a.time || '',
+      location: a.location || '',
+      hours: roundHours(a.hours || 0),
+      max_participants: parseInt(a.maxParticipants, 10) || 0,
+      status: a.status || 'open',
+      semester_term: a.semesterTerm || '',
+      academic_year: a.academicYear || '',
+      term_label: a.termLabel || '',
+      auto_closed_full: Boolean(a.autoClosedFull),
+      description: a.description || '',
+      created_at: a.createdAt || new Date().toISOString()
+    };
+  }
+
+  function mapRowToRecord(row) {
+    return {
+      id: row.id,
+      studentId: row.student_id,
+      activityId: row.activity_id || null,
+      title: row.title || '',
+      category: row.category || 'กิจกรรมมหาวิทยาลัย',
+      date: row.date || todayIso(),
+      hours: roundHours(row.hours || 0),
+      status: row.status || 'pending',
+      note: row.note || '',
+      applicantStudentId: row.applicant_student_id || '',
+      applicantName: row.applicant_name || '',
+      applicantPhone: row.applicant_phone || '',
+      applicantEmail: row.applicant_email || '',
+      applicantFaculty: row.applicant_faculty || '',
+      applicantMajor: row.applicant_major || '',
+      applicantYear: row.applicant_year || '',
+      applicantNote: row.applicant_note || '',
+      semesterTerm: row.semester_term || '',
+      academicYear: row.academic_year || '',
+      termLabel: row.term_label || '',
+      termArchived: Boolean(row.term_archived),
+      archivedAt: row.archived_at || '',
+      archivedTermLabel: row.archived_term_label || '',
+      updatedBy: row.updated_by || 'student',
+      createdAt: row.created_at || new Date().toISOString()
+    };
+  }
+
+  function mapRecordToRow(r) {
+    return {
+      id: r.id,
+      student_id: r.studentId,
+      activity_id: r.activityId || null,
+      title: r.title,
+      category: r.category || 'กิจกรรมมหาวิทยาลัย',
+      date: r.date || todayIso(),
+      hours: roundHours(r.hours || 0),
+      status: r.status || 'pending',
+      note: r.note || '',
+      applicant_student_id: r.applicantStudentId || '',
+      applicant_name: r.applicantName || '',
+      applicant_phone: r.applicantPhone || '',
+      applicant_email: r.applicantEmail || '',
+      applicant_faculty: r.applicantFaculty || '',
+      applicant_major: r.applicantMajor || '',
+      applicant_year: r.applicantYear || '',
+      applicant_note: r.applicantNote || '',
+      semester_term: r.semesterTerm || '',
+      academic_year: r.academicYear || '',
+      term_label: r.termLabel || '',
+      term_archived: Boolean(r.termArchived),
+      archived_at: r.archivedAt || '',
+      archived_term_label: r.archivedTermLabel || '',
+      updated_by: r.updatedBy || 'student',
+      created_at: r.createdAt || new Date().toISOString()
+    };
+  }
+    if (!db || !Array.isArray(db.activities)) return false;
+    let dirty = false;
+    const records = Array.isArray(db.records) ? db.records : [];
+    db.activities.forEach((a) => {
+      if (a.status === 'completed') return;
+      const maxP = parseInt(a.maxParticipants || 0, 10) || 0;
+      const activeCount = records.filter((r) => r.activityId === a.id && r.status !== 'rejected').length;
+      const isAutoClosed = Boolean(a.autoClosedFull);
+      if (a.status === 'open' && maxP > 0 && activeCount >= maxP) {
+        a.status = 'closed';
+        a.autoClosedFull = true;
+        dirty = true;
+      } else if (a.status === 'closed' && isAutoClosed && (maxP <= 0 || activeCount < maxP)) {
+        a.status = 'open';
+        a.autoClosedFull = false;
+        dirty = true;
+      }
+    });
+    return dirty;
+  }
+
+  function syncStudentCollectedHours(db) {
+    if (!db || !Array.isArray(db.students)) return false;
+    let dirty = false;
+    const records = Array.isArray(db.records) ? db.records : [];
+    db.students.forEach((s) => {
+      const approvedSum = roundHours(
+        records
+          .filter((r) => r.studentId === s.id && r.status === 'approved' && !r.termArchived)
+          .reduce((acc, r) => acc + (Number(r.hours) || 0), 0)
+      );
+      const currentHours = roundHours(s.hours || 0);
+      if (typeof s.manualHoursOffset !== 'number' || !Number.isFinite(s.manualHoursOffset)) {
+        s.manualHoursOffset = (currentHours > 0 && Math.abs(currentHours - approvedSum) > 0.001)
+          ? roundHours(currentHours - approvedSum)
+          : 0;
+        dirty = true;
+      }
+      const expected = Math.max(0, roundHours(approvedSum + s.manualHoursOffset));
+      if (s.hours === undefined || s.hours === null || Math.abs(currentHours - expected) > 0.001) {
+        s.hours = expected;
+        dirty = true;
+      }
+    });
+    return dirty;
+  }
+
+  /**
+   * Toast แจ้งเตือนแบบนุ่มนวล
+   */
+  function showToast(message, type) {
+    let container = document.getElementById('toast-container');
+    if (!container) {
+      container = document.createElement('div');
+      container.id = 'toast-container';
+      container.className = 'toast-container';
+      document.body.appendChild(container);
+    }
+    const toast = document.createElement('div');
+    toast.className = `toast toast-${type || 'info'}`;
+    const icon = type === 'success' ? '✓' : type === 'error' ? '!' : 'i';
+    toast.innerHTML = `<span class="toast-icon">${icon}</span><span class="toast-msg">${escapeHtml(message)}</span>`;
+    container.appendChild(toast);
+    requestAnimationFrame(() => toast.classList.add('show'));
+    setTimeout(() => {
+      toast.classList.remove('show');
+      setTimeout(() => toast.remove(), 250);
+    }, 3600);
+  }
+
+  /**
+   * ตัวจัดการข้อมูลหลัก (Data Store)
+   */
+  class ActivityStore {
+    constructor() {
+      this.useSupabase = false;
+      this.useServer = false;
+      this.storageMode = 'local';
+      this.supabaseConfig = { url: '', anonKey: '', source: 'none' };
+      this.supabaseError = '';
+      this.db = null;
+    }
+
+    getSupabaseStatus() {
+      const cfg = getConfiguredSupabase();
+      return {
+        configured: Boolean(cfg.url && cfg.anonKey),
+        active: this.useSupabase,
+        url: cfg.url,
+        anonKey: cfg.anonKey,
+        source: cfg.source,
+        error: this.supabaseError || ''
+      };
+    }
+
+    async _supaReq(path, options) {
+      const cfg = this.supabaseConfig && this.supabaseConfig.url ? this.supabaseConfig : getConfiguredSupabase();
+      if (!cfg.url || !cfg.anonKey) {
+        throw new Error('ยังไม่ได้ตั้งค่า SUPABASE_URL และ SUPABASE_ANON_KEY');
+      }
+      const opt = options || {};
+      const method = opt.method || 'GET';
+      const isJwtKey = cfg.anonKey.split('.').length === 3 && cfg.anonKey.startsWith('eyJ');
+      const headers = {
+        apikey: cfg.anonKey,
+        Accept: 'application/json'
+      };
+      if (isJwtKey) {
+        headers.Authorization = `Bearer ${cfg.anonKey}`;
+      }
+      if (opt.prefer) {
+        headers.Prefer = opt.prefer;
+      }
+      if (opt.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+
+      const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
+        method,
+        headers,
+        cache: 'no-store',
+        body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined
+      });
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch (_e) {
+        data = null;
+      }
+      if (!res.ok) {
+        const rawMsg = (data && (data.message || data.error || data.hint)) || text || `HTTP ${res.status}`;
+        const code = (data && data.code) || '';
+        if (code === '23505') {
+          throw new Error('ข้อมูลซ้ำในฐานข้อมูล Supabase (อีเมลหรือรหัสนักศึกษาซ้ำ)');
+        }
+        if (res.status === 404 || code === 'PGRST205' || code === '42P01' || /does not exist|schema cache/i.test(rawMsg)) {
+          throw new Error('ยังไม่ได้สร้างตารางใน Supabase กรุณานำไฟล์ supabase-setup.sql ไปรันใน SQL Editor ก่อน');
+        }
+        if (res.status === 401 || res.status === 403) {
+          throw new Error('Supabase Anon Key ไม่ถูกต้อง หรือ Policy RLS ยังไม่เปิดสิทธิ์ใช้งาน');
+        }
+        throw new Error(`ข้อผิดพลาดจาก Supabase: ${rawMsg}`);
+      }
+      return data;
+    }
+
+    async _supaFetchDb() {
+      const [settingsRows, studentRows, activityRows, recordRows] = await Promise.all([
+        this._supaReq('app_settings?id=eq.main&select=*'),
+        this._supaReq('students?select=*&order=created_at.desc'),
+        this._supaReq('activities?select=*&order=date.asc'),
+        this._supaReq('records?select=*&order=created_at.desc')
+      ]);
+
+      const seed = createSeedDatabase();
+      let settings;
+      if (!Array.isArray(settingsRows) || !settingsRows.length) {
+        settings = seed.settings;
+        await this._supaReq('app_settings?on_conflict=id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: mapSettingsToRow(settings)
+        });
+      } else {
+        settings = mapRowToSettings(settingsRows[0], seed);
+      }
+
+      const students = (Array.isArray(studentRows) ? studentRows : []).map(mapRowToStudent);
+      const activities = (Array.isArray(activityRows) ? activityRows : []).map(mapRowToActivity);
+      const records = (Array.isArray(recordRows) ? recordRows : []).map(mapRowToRecord);
+
+      const db = { settings, students, activities, records };
+      const unbannedIds = syncExpiredBansInDb(db);
+      const prevActSnapshot = new Map(activities.map((a) => [a.id, `${a.status}:${Boolean(a.autoClosedFull)}:${a.termLabel}`]));
+      const prevStuHours = new Map(students.map((s) => [s.id, `${s.hours}:${s.manualHoursOffset}`]));
+
+      const semDirty = syncSemesterMetadata(db);
+      syncActivityCapacityStatuses(db);
+      syncStudentCollectedHours(db);
+
+      const patches = [];
+      if (semDirty) {
+        patches.push(
+          this._supaReq('app_settings?id=eq.main', {
+            method: 'PATCH',
+            body: {
+              semester_term: db.settings.semesterTerm,
+              academic_year: db.settings.academicYear,
+              current_semester: db.settings.currentSemester,
+              updated_at: new Date().toISOString()
+            }
+          })
+        );
+      }
+      unbannedIds.forEach((stuId) => {
+        const s = db.students.find((x) => x.id === stuId);
+        if (s) {
+          patches.push(
+            this._supaReq(`students?id=eq.${encodeURIComponent(stuId)}`, {
+              method: 'PATCH',
+              body: {
+                is_banned: false,
+                ban_reason: '',
+                banned_at: '',
+                ban_days: 0,
+                ban_minutes: 0,
+                ban_until: ''
+              }
+            })
+          );
+        }
+      });
+      db.activities.forEach((a) => {
+        const sig = `${a.status}:${Boolean(a.autoClosedFull)}:${a.termLabel}`;
+        if (prevActSnapshot.get(a.id) !== sig) {
+          patches.push(
+            this._supaReq(`activities?id=eq.${encodeURIComponent(a.id)}`, {
+              method: 'PATCH',
+              body: {
+                status: a.status,
+                auto_closed_full: Boolean(a.autoClosedFull),
+                semester_term: a.semesterTerm,
+                academic_year: a.academicYear,
+                term_label: a.termLabel
+              }
+            })
+          );
+        }
+      });
+      db.students.forEach((s) => {
+        const sig = `${s.hours}:${s.manualHoursOffset}`;
+        if (prevStuHours.get(s.id) !== sig) {
+          patches.push(
+            this._supaReq(`students?id=eq.${encodeURIComponent(s.id)}`, {
+              method: 'PATCH',
+              body: {
+                hours: roundHours(s.hours || 0),
+                manual_hours_offset: roundHours(s.manualHoursOffset || 0)
+              }
+            })
+          );
+        }
+      });
+      if (patches.length) {
+        await Promise.all(patches);
+      }
+
+      this.db = db;
+      return db;
+    }
+
+    async _supaSyncDerived(db, actIds, stuIds) {
+      syncActivityCapacityStatuses(db);
+      syncStudentCollectedHours(db);
+      const tasks = [];
+      (actIds || []).forEach((actId) => {
+        const a = db.activities.find((x) => x.id === actId);
+        if (a) {
+          tasks.push(
+            this._supaReq(`activities?id=eq.${encodeURIComponent(actId)}`, {
+              method: 'PATCH',
+              body: {
+                status: a.status,
+                auto_closed_full: Boolean(a.autoClosedFull)
+              }
+            })
+          );
+        }
+      });
+      (stuIds || []).forEach((stuId) => {
+        const s = db.students.find((x) => x.id === stuId);
+        if (s) {
+          tasks.push(
+            this._supaReq(`students?id=eq.${encodeURIComponent(stuId)}`, {
+              method: 'PATCH',
+              body: {
+                hours: roundHours(s.hours || 0),
+                manual_hours_offset: roundHours(s.manualHoursOffset || 0)
+              }
+            })
+          );
+        }
+      });
+      if (tasks.length) {
+        await Promise.all(tasks);
+      }
+      this.db = db;
+    }
+
+    async connectSupabaseOverride(url, anonKey) {
+      const cleanUrl = normalizeSupabaseUrl(url);
+      const cleanKey = String(anonKey || '').trim();
+      if (!/^https:\/\/[a-z0-9.-]+/i.test(cleanUrl)) {
+        throw new Error('กรุณาระบุ Supabase Project URL ให้ถูกต้อง (ขึ้นต้นด้วย https://)');
+      }
+      if (cleanKey.length < 20) {
+        throw new Error('กรุณาระบุ Supabase Anon Key ให้ถูกต้อง');
+      }
+      this.supabaseConfig = { url: cleanUrl, anonKey: cleanKey, source: 'override' };
+      try {
+        await this._supaReq('app_settings?select=id&limit=1');
+      } catch (err) {
+        this.supabaseConfig = getConfiguredSupabase();
+        throw err;
+      }
+      if (CFG.SUPABASE_OVERRIDE_KEY && global.localStorage) {
+        global.localStorage.setItem(CFG.SUPABASE_OVERRIDE_KEY, JSON.stringify({ url: cleanUrl, anonKey: cleanKey }));
+      }
+      this.useSupabase = true;
+      this.useServer = false;
+      this.storageMode = 'supabase';
+      this.supabaseError = '';
+      await this.refresh();
+      return true;
+    }
+
+    async clearSupabaseOverride() {
+      if (CFG.SUPABASE_OVERRIDE_KEY && global.localStorage) {
+        global.localStorage.removeItem(CFG.SUPABASE_OVERRIDE_KEY);
+      }
+      await this.init();
+      return true;
+    }
+
+    async pushLocalBackupToSupabase() {
+      if (!this.useSupabase) {
+        throw new Error('กรุณาเชื่อมต่อ Supabase ให้สำเร็จก่อนซิงก์ข้อมูล');
+      }
+      const localDb = this._readLocal();
+      await this.importDatabase(localDb);
+      await this.refresh();
+      return {
+        students: (this.db.students || []).length,
+        activities: (this.db.activities || []).length,
+        records: (this.db.records || []).length
+      };
+    }
+
+    async init() {
+      this.useSupabase = false;
+      this.useServer = false;
+      this.storageMode = 'local';
+      this.supabaseError = '';
+      this.supabaseConfig = getConfiguredSupabase();
+
+      if (this.supabaseConfig.url && this.supabaseConfig.anonKey) {
+        try {
+          await this._supaReq('app_settings?select=id&limit=1');
+          this.useSupabase = true;
+          this.storageMode = 'supabase';
+          await this.refresh();
+          return this.db;
+        } catch (err) {
+          this.useSupabase = false;
+          this.supabaseError = err.message || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
+        }
+      }
+
+      if (global.location && /^https?:$/i.test(global.location.protocol)) {
+        try {
+          const res = await fetch('/api/health', { cache: 'no-store' });
+          if (res.ok) {
+            const health = await res.json();
+            if (health && health.ok) {
+              this.useServer = true;
+              this.storageMode = 'server';
+            }
+          }
+        } catch (_err) {
+          this.useServer = false;
+        }
+      }
+      await this.refresh();
+      return this.db;
+    }
+
+    _readLocal() {
+      try {
+        const raw = global.localStorage.getItem(CFG.STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.settings && Array.isArray(parsed.students)) {
+            let dirty = false;
+            if (
+              parsed.settings.adminPasswordHash === sha256('pkruadmin2026') ||
+              parsed.settings.adminPasswordHash === 'bad37803e50c60fec774a7aeac4946e2594203f49d4c7237f3fa16b23ba48b79'
+            ) {
+              parsed.settings.adminPasswordHash = sha256('1223');
+              dirty = true;
+            }
+            parsed.students.forEach((s) => {
+              if (s.hours === undefined || s.hours === null) {
+                s.hours = 0;
+                dirty = true;
+              }
+              if (s.phone === undefined || s.phone === null) {
+                s.phone = '';
+                dirty = true;
+              }
+              if (typeof s.isBanned !== 'boolean') {
+                s.isBanned = false;
+                s.banReason = s.banReason || '';
+                s.bannedAt = s.bannedAt || '';
+                s.banDays = 0;
+                s.banMinutes = 0;
+                s.banUntil = '';
+                dirty = true;
+              } else if (s.isBanned && s.banUntil) {
+                const untilMs = Date.parse(s.banUntil);
+                if (!Number.isNaN(untilMs) && Date.now() >= untilMs) {
+                  s.isBanned = false;
+                  s.banReason = '';
+                  s.bannedAt = '';
+                  s.banDays = 0;
+                  s.banMinutes = 0;
+                  s.banUntil = '';
+                  dirty = true;
+                }
+              }
+              if (typeof s.banDays !== 'number') {
+                s.banDays = parseInt(s.banDays, 10) || 0;
+                dirty = true;
+              }
+              if (typeof s.banMinutes !== 'number') {
+                s.banMinutes = s.banDays * 1440;
+                dirty = true;
+              }
+              if (s.banUntil === undefined || s.banUntil === null) {
+                s.banUntil = '';
+                dirty = true;
+              }
+            });
+            if (syncSemesterMetadata(parsed)) {
+              dirty = true;
+            }
+            if (syncActivityCapacityStatuses(parsed)) {
+              dirty = true;
+            }
+            if (syncStudentCollectedHours(parsed)) {
+              dirty = true;
+            }
+            if (dirty) this._writeLocal(parsed);
+            return parsed;
+          }
+        }
+      } catch (_err) {
+        // ignore parse errors and reseed
+      }
+      const seeded = createSeedDatabase();
+      this._writeLocal(seeded);
+      return seeded;
+    }
+
+    _writeLocal(data) {
+      this.db = data;
+      try {
+        global.localStorage.setItem(CFG.STORAGE_KEY, JSON.stringify(data));
+      } catch (err) {
+        throw new Error('พื้นที่จัดเก็บในเบราว์เซอร์เต็ม กรุณาลดขนาดรูปภาพหรือใช้โหมดเซิร์ฟเวอร์');
+      }
+    }
+
+    async refresh() {
+      if (this.useSupabase) {
+        return await this._supaFetchDb();
+      }
+      if (this.useServer) {
+        const res = await fetch('/api/data', { cache: 'no-store' });
+        if (!res.ok) throw new Error('ไม่สามารถโหลดข้อมูลจากเซิร์ฟเวอร์ได้');
+        this.db = await res.json();
+        return this.db;
+      }
+      this.db = this._readLocal();
+      return this.db;
+    }
+
+    async _api(method, url, body) {
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: body !== undefined ? JSON.stringify(body) : undefined
+      });
+      let payload = null;
+      try {
+        payload = await res.json();
+      } catch (_e) {
+        payload = null;
+      }
+      if (!res.ok || (payload && payload.ok === false)) {
+        const err = new Error((payload && payload.error) || 'เกิดข้อผิดพลาดในการติดต่อเซิร์ฟเวอร์');
+        if (payload && payload.banned) err.banned = true;
+        throw err;
+      }
+      if (payload && payload.db) {
+        this.db = payload.db;
+      }
+      return payload;
+    }
+
+    getAllowedDomains() {
+      return (this.db && this.db.settings && this.db.settings.allowedDomains) || CFG.ALLOWED_EMAIL_DOMAINS;
+    }
+
+    // =========================================================
+    // ระบบนักศึกษา: ลงทะเบียน / เข้าสู่ระบบ / โปรไฟล์ / เข้าร่วมกิจกรรม
+    // =========================================================
+
+    async registerStudent(input) {
+      const email = String(input.email || '').trim().toLowerCase();
+      const studentId = String(input.studentId || '').trim();
+      const fullName = String(input.fullName || '').trim();
+      const phone = normalizePhoneNumber(input.phone);
+      const faculty = String(input.faculty || '').trim();
+      const major = String(input.major || '').trim();
+      const year = String(input.year || '').trim();
+      const password = String(input.password || '');
+      const avatar = input.avatar || '';
+
+      if (!isValidProfileImage(avatar)) {
+        throw new Error('กรุณาอัปโหลดรูปโปรไฟล์ก่อนลงทะเบียน (บังคับตั้งรูปโปรไฟล์)');
+      }
+      if (!isUniversityEmail(email, this.getAllowedDomains())) {
+        const domainText = this.getAllowedDomains().map((d) => '@' + d).join(', ');
+        throw new Error(`บังคับใช้อีเมลมหาวิทยาลัยเท่านั้น (${domainText})`);
+      }
+      if (!studentId || studentId.length < 5) {
+        throw new Error('กรุณากรอกรหัสนักศึกษาให้ถูกต้อง');
+      }
+      if (!fullName) {
+        throw new Error('กรุณากรอกชื่อ-นามสกุล');
+      }
+      if (!isValidPhoneNumber(phone)) {
+        throw new Error('กรุณากรอกเบอร์โทรศัพท์ให้ถูกต้อง (ตัวเลข 9-10 หลัก ขึ้นต้นด้วย 0 เช่น 0812345678)');
+      }
+      if (!faculty || !major) {
+        throw new Error('กรุณาระบุคณะและสาขาวิชา');
+      }
+      if (password.length < 6) {
+        throw new Error('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+      }
+
+      const passwordHash = sha256(password);
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        if (db.students.some((s) => s.email.toLowerCase() === email)) {
+          throw new Error('อีเมลมหาวิทยาลัยนี้ถูกลงทะเบียนในระบบแล้ว');
+        }
+        if (db.students.some((s) => s.studentId === studentId)) {
+          throw new Error('รหัสนักศึกษานี้ถูกลงทะเบียนในระบบแล้ว');
+        }
+        const student = {
+          id: generateId('stu'),
+          studentId,
+          fullName,
+          email,
+          phone,
+          faculty,
+          major,
+          year: year || '1',
+          hours: 0,
+          manualHoursOffset: 0,
+          avatar,
+          isBanned: false,
+          banReason: '',
+          bannedAt: '',
+          banDays: 0,
+          banMinutes: 0,
+          banUntil: '',
+          passwordHash,
+          createdAt: new Date().toISOString()
+        };
+        await this._supaReq('students', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: mapStudentToRow(student)
+        });
+        await this._supaFetchDb();
+        return student;
+      }
+
+      if (this.useServer) {
+        const res = await this._api('POST', '/api/register', {
+          studentId,
+          fullName,
+          email,
+          phone,
+          faculty,
+          major,
+          year,
+          avatar,
+          passwordHash
+        });
+        return res.student;
+      }
+
+      const db = this._readLocal();
+      if (db.students.some((s) => s.email.toLowerCase() === email)) {
+        throw new Error('อีเมลมหาวิทยาลัยนี้ถูกลงทะเบียนในระบบแล้ว');
+      }
+      if (db.students.some((s) => s.studentId === studentId)) {
+        throw new Error('รหัสนักศึกษานี้ถูกลงทะเบียนในระบบแล้ว');
+      }
+
+      const student = {
+        id: generateId('stu'),
+        studentId,
+        fullName,
+        email,
+        phone,
+        faculty,
+        major,
+        year: year || '1',
+        hours: 0,
+        manualHoursOffset: 0,
+        avatar,
+        isBanned: false,
+        banReason: '',
+        bannedAt: '',
+        banDays: 0,
+        banMinutes: 0,
+        banUntil: '',
+        passwordHash,
+        createdAt: new Date().toISOString()
+      };
+      db.students.push(student);
+      this._writeLocal(db);
+      return student;
+    }
+
+    async loginStudent(identifier, password) {
+      const idOrEmail = String(identifier || '').trim().toLowerCase();
+      const passwordHash = sha256(String(password || ''));
+      if (!idOrEmail || !password) {
+        throw new Error('กรุณากรอกอีเมล/รหัสนักศึกษา และรหัสผ่าน');
+      }
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const student = db.students.find(
+          (s) => s.email.toLowerCase() === idOrEmail || s.studentId.toLowerCase() === idOrEmail
+        );
+        if (!student || student.passwordHash !== passwordHash) {
+          throw new Error('อีเมล/รหัสนักศึกษา หรือรหัสผ่านไม่ถูกต้อง');
+        }
+        return student;
+      }
+
+      if (this.useServer) {
+        const res = await this._api('POST', '/api/login', {
+          identifier: idOrEmail,
+          passwordHash
+        });
+        return res.student;
+      }
+
+      const db = this._readLocal();
+      const student = db.students.find(
+        (s) => s.email.toLowerCase() === idOrEmail || s.studentId.toLowerCase() === idOrEmail
+      );
+      if (!student || student.passwordHash !== passwordHash) {
+        throw new Error('อีเมล/รหัสนักศึกษา หรือรหัสผ่านไม่ถูกต้อง');
+      }
+      return student;
+    }
+
+    async updateStudentProfile(studentInternalId, updates) {
+      const fullName = String(updates.fullName || '').trim();
+      const phone = normalizePhoneNumber(updates.phone);
+      const faculty = String(updates.faculty || '').trim();
+      const major = String(updates.major || '').trim();
+      const year = String(updates.year || '').trim();
+      const avatar = updates.avatar;
+
+      if (!fullName || !faculty || !major) {
+        throw new Error('กรุณากรอกข้อมูลส่วนตัวให้ครบถ้วน');
+      }
+      if (!isValidPhoneNumber(phone)) {
+        throw new Error('กรุณากรอกเบอร์โทรศัพท์ให้ถูกต้อง (ตัวเลข 9-10 หลัก ขึ้นต้นด้วย 0 เช่น 0812345678)');
+      }
+      if (!isValidProfileImage(avatar)) {
+        throw new Error('ต้องมีรูปโปรไฟล์เสมอ ไม่สามารถลบรูปโปรไฟล์ออกได้');
+      }
+
+      if (this.useSupabase) {
+        const rows = await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
+          method: 'PATCH',
+          prefer: 'return=representation',
+          body: {
+            full_name: fullName,
+            phone,
+            faculty,
+            major,
+            year: year || '1',
+            avatar
+          }
+        });
+        if (!Array.isArray(rows) || !rows.length) {
+          throw new Error('ไม่พบข้อมูลนักศึกษา');
+        }
+        const updated = mapRowToStudent(rows[0]);
+        await this._supaFetchDb();
+        return updated;
+      }
+
+      if (this.useServer) {
+        const res = await this._api('PUT', '/api/student/profile', {
+          id: studentInternalId,
+          fullName,
+          phone,
+          faculty,
+          major,
+          year,
+          avatar
+        });
+        return res.student;
+      }
+
+      const db = this._readLocal();
+      const idx = db.students.findIndex((s) => s.id === studentInternalId);
+      if (idx === -1) throw new Error('ไม่พบข้อมูลนักศึกษา');
+      db.students[idx] = {
+        ...db.students[idx],
+        fullName,
+        phone,
+        faculty,
+        major,
+        year: year || db.students[idx].year,
+        avatar
+      };
+      this._writeLocal(db);
+      return db.students[idx];
+    }
+
+    async joinActivity(studentInternalId, activityId, applicantInfo) {
+      const info = applicantInfo || {};
+      const appPhone = normalizePhoneNumber(info.applicantPhone !== undefined ? info.applicantPhone : info.phone);
+      const appStuId = String(info.applicantStudentId || '').trim();
+      const appName = String(info.applicantName || '').trim();
+      const appEmail = String(info.applicantEmail || '').trim().toLowerCase();
+      const appFaculty = String(info.applicantFaculty || '').trim();
+      const appMajor = String(info.applicantMajor || '').trim();
+      const appYear = String(info.applicantYear || '').trim();
+      const appNote = String(info.applicantNote || '').trim();
+
+      if (!appStuId || !appName || !appFaculty || !appMajor) {
+        throw new Error('กรุณากรอกข้อมูลนักศึกษา (รหัสนักศึกษา ชื่อ-นามสกุล คณะ และสาขาวิชา) ให้ครบถ้วนก่อนสมัครกิจกรรม');
+      }
+      if (!isValidPhoneNumber(appPhone)) {
+        throw new Error('กรุณากรอกเบอร์โทรศัพท์ที่ถูกต้องก่อนสมัครกิจกรรม (ตัวเลข 9-10 หลัก ขึ้นต้นด้วย 0 เช่น 0812345678)');
+      }
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const stu = db.students.find((s) => s.id === studentInternalId);
+        if (!stu) throw new Error('ไม่พบข้อมูลนักศึกษา');
+        if (stu.isBanned) {
+          const err = new Error(getStudentBanMessage(stu));
+          err.banned = true;
+          throw err;
+        }
+        const activity = db.activities.find((a) => a.id === activityId);
+        if (!activity) throw new Error('ไม่พบกิจกรรมที่เลือก');
+        if (activity.status !== 'open') {
+          throw new Error(activity.autoClosedFull ? 'กิจกรรมนี้มีผู้สมัครครบจำนวนและปิดรับสมัครแล้ว' : 'กิจกรรมนี้ปิดรับสมัครแล้ว');
+        }
+        const existing = db.records.find(
+          (r) => r.studentId === studentInternalId && r.activityId === activityId && r.status !== 'rejected'
+        );
+        if (existing) throw new Error('คุณได้ลงทะเบียนเข้าร่วมกิจกรรมนี้แล้ว');
+        const currentCount = db.records.filter(
+          (r) => r.activityId === activityId && r.status !== 'rejected'
+        ).length;
+        if (activity.maxParticipants > 0 && currentCount >= activity.maxParticipants) {
+          throw new Error('กิจกรรมนี้มีผู้สมัครเต็มจำนวนแล้ว');
+        }
+
+        const record = {
+          id: generateId('rec'),
+          studentId: studentInternalId,
+          activityId: activity.id,
+          title: activity.title,
+          category: activity.category,
+          date: activity.date,
+          hours: roundHours(activity.hours),
+          status: 'pending',
+          note: 'สมัครเข้าร่วมกิจกรรมแล้ว รอแอดมินอนุมัติ',
+          applicantStudentId: appStuId,
+          applicantName: appName,
+          applicantPhone: appPhone,
+          applicantEmail: appEmail || stu.email,
+          applicantFaculty: appFaculty,
+          applicantMajor: appMajor,
+          applicantYear: appYear || stu.year,
+          applicantNote: appNote,
+          semesterTerm: activity.semesterTerm || (db.settings && db.settings.semesterTerm) || inferSemesterFromDate(activity.date).semesterTerm,
+          academicYear: activity.academicYear || (db.settings && db.settings.academicYear) || inferSemesterFromDate(activity.date).academicYear,
+          termLabel: getActivityTermLabel(activity, db.settings),
+          termArchived: false,
+          archivedAt: '',
+          archivedTermLabel: '',
+          updatedBy: 'student',
+          createdAt: new Date().toISOString()
+        };
+
+        await Promise.all([
+          this._supaReq('records', {
+            method: 'POST',
+            prefer: 'return=representation',
+            body: mapRecordToRow(record)
+          }),
+          this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
+            method: 'PATCH',
+            body: { phone: appPhone }
+          })
+        ]);
+        db.records.unshift(record);
+        await this._supaSyncDerived(db, [activity.id], []);
+        await this._supaFetchDb();
+        return record;
+      }
+
+      if (this.useServer) {
+        const res = await this._api('POST', '/api/student/join', {
+          studentId: studentInternalId,
+          activityId,
+          applicantStudentId: appStuId,
+          applicantName: appName,
+          applicantPhone: appPhone,
+          applicantEmail: appEmail,
+          applicantFaculty: appFaculty,
+          applicantMajor: appMajor,
+          applicantYear: appYear,
+          applicantNote: appNote
+        });
+        return res.record;
+      }
+
+      const db = this._readLocal();
+      const stu = db.students.find((s) => s.id === studentInternalId);
+      if (!stu) throw new Error('ไม่พบข้อมูลนักศึกษา');
+      if (stu.isBanned) {
+        const err = new Error(getStudentBanMessage(stu));
+        err.banned = true;
+        throw err;
+      }
+      const activity = db.activities.find((a) => a.id === activityId);
+      if (!activity) throw new Error('ไม่พบกิจกรรมที่เลือก');
+      if (activity.status !== 'open') {
+        throw new Error(activity.autoClosedFull ? 'กิจกรรมนี้มีผู้สมัครครบจำนวนและปิดรับสมัครแล้ว' : 'กิจกรรมนี้ปิดรับสมัครแล้ว');
+      }
+
+      const existing = db.records.find(
+        (r) => r.studentId === studentInternalId && r.activityId === activityId && r.status !== 'rejected'
+      );
+      if (existing) throw new Error('คุณได้ลงทะเบียนเข้าร่วมกิจกรรมนี้แล้ว');
+
+      const currentCount = db.records.filter(
+        (r) => r.activityId === activityId && r.status !== 'rejected'
+      ).length;
+      if (activity.maxParticipants > 0 && currentCount >= activity.maxParticipants) {
+        throw new Error('กิจกรรมนี้มีผู้สมัครเต็มจำนวนแล้ว');
+      }
+
+      stu.phone = appPhone;
+
+      const record = {
+        id: generateId('rec'),
+        studentId: studentInternalId,
+        activityId: activity.id,
+        title: activity.title,
+        category: activity.category,
+        date: activity.date,
+        hours: roundHours(activity.hours),
+        status: 'pending',
+        note: 'สมัครเข้าร่วมกิจกรรมแล้ว รอแอดมินอนุมัติ',
+        applicantStudentId: appStuId,
+        applicantName: appName,
+        applicantPhone: appPhone,
+        applicantEmail: appEmail || stu.email,
+        applicantFaculty: appFaculty,
+        applicantMajor: appMajor,
+        applicantYear: appYear || stu.year,
+        applicantNote: appNote,
+        semesterTerm: activity.semesterTerm || (db.settings && db.settings.semesterTerm) || inferSemesterFromDate(activity.date).semesterTerm,
+        academicYear: activity.academicYear || (db.settings && db.settings.academicYear) || inferSemesterFromDate(activity.date).academicYear,
+        termLabel: getActivityTermLabel(activity, db.settings),
+        updatedBy: 'student',
+        createdAt: new Date().toISOString()
+      };
+      db.records.push(record);
+      syncActivityCapacityStatuses(db);
+      this._writeLocal(db);
+      return record;
+    }
+
+    async cancelActivityRegistration(studentInternalId, recordId) {
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const target = db.records.find(
+          (r) => r.id === recordId && r.studentId === studentInternalId
+        );
+        if (!target) throw new Error('ไม่พบรายการลงทะเบียน');
+        if (target.status !== 'pending') {
+          throw new Error('ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว');
+        }
+        await this._supaReq(`records?id=eq.${encodeURIComponent(recordId)}&student_id=eq.${encodeURIComponent(studentInternalId)}`, {
+          method: 'DELETE'
+        });
+        db.records = db.records.filter((r) => r.id !== recordId);
+        if (target.activityId) {
+          await this._supaSyncDerived(db, [target.activityId], []);
+        }
+        await this._supaFetchDb();
+        return true;
+      }
+
+      if (this.useServer) {
+        await this._api('POST', '/api/student/cancel', {
+          studentId: studentInternalId,
+          recordId
+        });
+        return true;
+      }
+
+      const db = this._readLocal();
+      const idx = db.records.findIndex(
+        (r) => r.id === recordId && r.studentId === studentInternalId
+      );
+      if (idx === -1) throw new Error('ไม่พบรายการลงทะเบียน');
+      if (db.records[idx].status !== 'pending') {
+        throw new Error('ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว');
+      }
+      db.records.splice(idx, 1);
+      syncActivityCapacityStatuses(db);
+      this._writeLocal(db);
+      return true;
+    }
+
+    // =========================================================
+    // ระบบแอดมินแยกส่วน: เข้าสู่ระบบ / กิจกรรม / ชั่วโมงที่ได้รับ / แก้ไขชั่วโมงรายบุคคล
+    // =========================================================
+
+    async loginAdmin(password) {
+      const passwordHash = sha256(String(password || ''));
+      if (!password) {
+        throw new Error('กรุณากรอกรหัสผ่านผู้ดูแลระบบ');
+      }
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        if (passwordHash !== db.settings.adminPasswordHash) {
+          throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง');
+        }
+        return {
+          username: db.settings.adminUsername,
+          displayName: db.settings.adminDisplayName
+        };
+      }
+
+      if (this.useServer) {
+        const res = await this._api('POST', '/api/admin/login', {
+          passwordHash
+        });
+        return res.admin;
+      }
+
+      const db = this._readLocal();
+      if (passwordHash !== db.settings.adminPasswordHash) {
+        throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง');
+      }
+      return {
+        username: db.settings.adminUsername,
+        displayName: db.settings.adminDisplayName
+      };
+    }
+
+    async saveActivity(activityInput) {
+      const title = String(activityInput.title || '').trim();
+      const location = String(activityInput.location || '').trim();
+      const hours = roundHours(activityInput.hours);
+      const maxParticipants = parseInt(activityInput.maxParticipants || 0, 10) || 0;
+      if (!title) throw new Error('กรุณาระบุชื่อกิจกรรม');
+      if (!location) throw new Error('กรุณาระบุสถานที่จัดกิจกรรม');
+      if (hours <= 0) throw new Error('จำนวนชั่วโมงที่ได้รับต้องมากกว่า 0');
+
+      const curSettings = (this.db && this.db.settings) || {};
+      const actSemTerm = String(activityInput.semesterTerm || curSettings.semesterTerm || inferSemesterFromDate(activityInput.date).semesterTerm).trim();
+      const actAcadYear = String(activityInput.academicYear || curSettings.academicYear || inferSemesterFromDate(activityInput.date).academicYear).trim();
+      if (actSemTerm !== '1' && actSemTerm !== '2') {
+        throw new Error('กรุณาเลือกภาคเรียน (เทอม 1 หรือ เทอม 2)');
+      }
+      if (!/^\d{4}$/.test(actAcadYear)) {
+        throw new Error('กรุณาระบุปีการศึกษาเป็นตัวเลข พ.ศ. 4 หลัก (เช่น 2569)');
+      }
+
+      const payload = {
+        id: activityInput.id || null,
+        title,
+        category: activityInput.category || CFG.ACTIVITY_CATEGORIES[0],
+        date: activityInput.date || todayIso(),
+        time: String(activityInput.time || '').trim() || '09:00 - 12:00 น.',
+        location,
+        hours,
+        maxParticipants: Math.max(0, maxParticipants),
+        status: activityInput.status || 'open',
+        semesterTerm: actSemTerm,
+        academicYear: actAcadYear,
+        termLabel: formatSemesterLabel(actSemTerm, actAcadYear, ''),
+        description: String(activityInput.description || '').trim()
+      };
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        if (payload.id) {
+          const existingAct = db.activities.find((a) => a.id === payload.id);
+          if (!existingAct) throw new Error('ไม่พบกิจกรรมที่ต้องการแก้ไข');
+          const merged = { ...existingAct, ...payload, autoClosedFull: false };
+          const idx = db.activities.findIndex((a) => a.id === payload.id);
+          db.activities[idx] = merged;
+          syncActivityCapacityStatuses(db);
+          await this._supaReq(`activities?id=eq.${encodeURIComponent(payload.id)}`, {
+            method: 'PATCH',
+            body: mapActivityToRow(db.activities[idx])
+          });
+          await this._supaFetchDb();
+          return db.activities[idx];
+        }
+        const created = {
+          ...payload,
+          autoClosedFull: false,
+          id: generateId('act'),
+          createdAt: new Date().toISOString()
+        };
+        await this._supaReq('activities', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: mapActivityToRow(created)
+        });
+        await this._supaFetchDb();
+        return created;
+      }
+
+      if (this.useServer) {
+        if (payload.id) {
+          const res = await this._api('PUT', `/api/admin/activities/${encodeURIComponent(payload.id)}`, payload);
+          return res.activity;
+        }
+        const res = await this._api('POST', '/api/admin/activities', payload);
+        return res.activity;
+      }
+
+      const db = this._readLocal();
+      if (payload.id) {
+        const idx = db.activities.findIndex((a) => a.id === payload.id);
+        if (idx === -1) throw new Error('ไม่พบกิจกรรมที่ต้องการแก้ไข');
+        db.activities[idx] = { ...db.activities[idx], ...payload, autoClosedFull: false };
+        syncActivityCapacityStatuses(db);
+        this._writeLocal(db);
+        return db.activities[idx];
+      }
+
+      const created = {
+        ...payload,
+        autoClosedFull: false,
+        id: generateId('act'),
+        createdAt: new Date().toISOString()
+      };
+      db.activities.unshift(created);
+      syncActivityCapacityStatuses(db);
+      this._writeLocal(db);
+      return created;
+    }
+
+    async deleteActivity(activityId) {
+      if (this.useSupabase) {
+        await this._supaReq(`records?activity_id=eq.${encodeURIComponent(activityId)}`, {
+          method: 'PATCH',
+          body: { activity_id: null }
+        });
+        await this._supaReq(`activities?id=eq.${encodeURIComponent(activityId)}`, {
+          method: 'DELETE'
+        });
+        await this._supaFetchDb();
+        return true;
+      }
+      if (this.useServer) {
+        await this._api('DELETE', `/api/admin/activities/${encodeURIComponent(activityId)}`);
+        return true;
+      }
+      const db = this._readLocal();
+      db.activities = db.activities.filter((a) => a.id !== activityId);
+      // คงประวัติชั่วโมงที่อนุมัติแล้วไว้โดยปลดลิงก์ activityId หรือให้ยังคงบันทึกชั่วโมงเดิมของนักศึกษาไว้
+      db.records = db.records.map((r) =>
+        r.activityId === activityId ? { ...r, activityId: null } : r
+      );
+      this._writeLocal(db);
+      return true;
+    }
+
+    async saveRecord(recordInput) {
+      const hours = roundHours(recordInput.hours);
+      if (!recordInput.studentId) throw new Error('กรุณาเลือกนักศึกษา');
+      if (!String(recordInput.title || '').trim()) throw new Error('กรุณาระบุชื่อกิจกรรมหรือรายการ');
+      if (!Number.isFinite(hours) || hours === 0) {
+        throw new Error('กรุณาระบุจำนวนชั่วโมง (ที่ไม่เท่ากับ 0)');
+      }
+
+      const curSettings = (this.db && this.db.settings) || {};
+      const recSemTerm = String(recordInput.semesterTerm || curSettings.semesterTerm || inferSemesterFromDate(recordInput.date).semesterTerm).trim();
+      const recAcadYear = String(recordInput.academicYear || curSettings.academicYear || inferSemesterFromDate(recordInput.date).academicYear).trim();
+      if (recSemTerm !== '1' && recSemTerm !== '2') {
+        throw new Error('กรุณาเลือกภาคเรียน (เทอม 1 หรือ เทอม 2)');
+      }
+      if (!/^\d{4}$/.test(recAcadYear)) {
+        throw new Error('กรุณาระบุปีการศึกษาเป็นตัวเลข พ.ศ. 4 หลัก (เช่น 2569)');
+      }
+      const recTermLabel = formatSemesterLabel(recSemTerm, recAcadYear, '');
+
+      const payload = {
+        id: recordInput.id || null,
+        studentId: recordInput.studentId,
+        activityId: recordInput.activityId || null,
+        title: String(recordInput.title).trim(),
+        category: String(recordInput.category || 'กิจกรรมมหาวิทยาลัย').trim(),
+        date: recordInput.date || todayIso(),
+        hours,
+        status: recordInput.status || 'approved',
+        note: String(recordInput.note || '').trim(),
+        semesterTerm: recSemTerm,
+        academicYear: recAcadYear,
+        termLabel: recTermLabel,
+        updatedBy: 'admin'
+      };
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const actSet = new Set();
+        const stuSet = new Set([payload.studentId]);
+        if (payload.id) {
+          const idx = db.records.findIndex((r) => r.id === payload.id);
+          if (idx === -1) throw new Error('ไม่พบรายการชั่วโมงที่ต้องการแก้ไข');
+          const oldRec = db.records[idx];
+          if (oldRec.activityId) actSet.add(oldRec.activityId);
+          if (oldRec.studentId) stuSet.add(oldRec.studentId);
+          if (payload.activityId) actSet.add(payload.activityId);
+          const nextRec = { ...oldRec, ...payload };
+          if (nextRec.termArchived) {
+            nextRec.archivedTermLabel = recTermLabel;
+          }
+          db.records[idx] = nextRec;
+          await this._supaReq(`records?id=eq.${encodeURIComponent(payload.id)}`, {
+            method: 'PATCH',
+            body: mapRecordToRow(nextRec)
+          });
+          await this._supaSyncDerived(db, [...actSet], [...stuSet]);
+          await this._supaFetchDb();
+          return nextRec;
+        }
+        const created = {
+          ...payload,
+          id: generateId('rec'),
+          termArchived: false,
+          archivedAt: '',
+          archivedTermLabel: '',
+          createdAt: new Date().toISOString()
+        };
+        if (created.activityId) actSet.add(created.activityId);
+        await this._supaReq('records', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: mapRecordToRow(created)
+        });
+        db.records.unshift(created);
+        await this._supaSyncDerived(db, [...actSet], [...stuSet]);
+        await this._supaFetchDb();
+        return created;
+      }
+
+      if (this.useServer) {
+        if (payload.id) {
+          const res = await this._api('PUT', `/api/admin/records/${encodeURIComponent(payload.id)}`, payload);
+          return res.record;
+        }
+        const res = await this._api('POST', '/api/admin/records', payload);
+        return res.record;
+      }
+
+      const db = this._readLocal();
+      if (payload.id) {
+        const idx = db.records.findIndex((r) => r.id === payload.id);
+        if (idx === -1) throw new Error('ไม่พบรายการชั่วโมงที่ต้องการแก้ไข');
+        const nextRec = { ...db.records[idx], ...payload };
+        if (nextRec.termArchived) {
+          nextRec.archivedTermLabel = recTermLabel;
+        }
+        db.records[idx] = nextRec;
+        syncActivityCapacityStatuses(db);
+        syncStudentCollectedHours(db);
+        this._writeLocal(db);
+        return db.records[idx];
+      }
+
+      const created = {
+        ...payload,
+        id: generateId('rec'),
+        createdAt: new Date().toISOString()
+      };
+      db.records.unshift(created);
+      syncActivityCapacityStatuses(db);
+      syncStudentCollectedHours(db);
+      this._writeLocal(db);
+      return created;
+    }
+
+    async deleteRecord(recordId) {
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const oldRec = db.records.find((r) => r.id === recordId);
+        await this._supaReq(`records?id=eq.${encodeURIComponent(recordId)}`, {
+          method: 'DELETE'
+        });
+        db.records = db.records.filter((r) => r.id !== recordId);
+        if (oldRec) {
+          await this._supaSyncDerived(
+            db,
+            oldRec.activityId ? [oldRec.activityId] : [],
+            oldRec.studentId ? [oldRec.studentId] : []
+          );
+        }
+        await this._supaFetchDb();
+        return true;
+      }
+      if (this.useServer) {
+        await this._api('DELETE', `/api/admin/records/${encodeURIComponent(recordId)}`);
+        return true;
+      }
+      const db = this._readLocal();
+      db.records = db.records.filter((r) => r.id !== recordId);
+      syncActivityCapacityStatuses(db);
+      syncStudentCollectedHours(db);
+      this._writeLocal(db);
+      return true;
+    }
+
+    /**
+     * แก้ไขชั่วโมงของนักศึกษาแต่ละคนโดยตรง
+     */
+    async setStudentHours(studentInternalId, hours) {
+      const val = roundHours(hours);
+      if (!Number.isFinite(val) || val < 0) {
+        throw new Error('จำนวนชั่วโมงต้องเป็นตัวเลขที่ไม่ติดลบ');
+      }
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const student = db.students.find((s) => s.id === studentInternalId);
+        if (!student) throw new Error('ไม่พบนักศึกษา');
+        const approvedSum = roundHours(
+          db.records
+            .filter((r) => r.studentId === studentInternalId && r.status === 'approved' && !r.termArchived)
+            .reduce((acc, r) => acc + (Number(r.hours) || 0), 0)
+        );
+        const offset = roundHours(val - approvedSum);
+        await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
+          method: 'PATCH',
+          body: {
+            hours: val,
+            manual_hours_offset: offset
+          }
+        });
+        await this._supaFetchDb();
+        return this.db.students.find((s) => s.id === studentInternalId) || student;
+      }
+
+      if (this.useServer) {
+        const res = await this._api('PUT', `/api/admin/students/${encodeURIComponent(studentInternalId)}/hours`, {
+          hours: val
+        });
+        return res.student;
+      }
+
+      const db = this._readLocal();
+      const student = db.students.find((s) => s.id === studentInternalId);
+      if (!student) throw new Error('ไม่พบนักศึกษา');
+
+      const approvedSum = roundHours(
+        db.records
+          .filter((r) => r.studentId === studentInternalId && r.status === 'approved' && !r.termArchived)
+          .reduce((acc, r) => acc + (Number(r.hours) || 0), 0)
+      );
+      student.manualHoursOffset = roundHours(val - approvedSum);
+      student.hours = val;
+      this._writeLocal(db);
+      return student;
+    }
+
+    async approveAllForActivity(activityId) {
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const act = db.activities.find((a) => a.id === activityId);
+        const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
+        const toUpdate = db.records.filter(
+          (r) => r.activityId === activityId && r.status === 'pending' && !bannedSet.has(r.studentId)
+        );
+        await Promise.all(
+          toUpdate.map((r) =>
+            this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
+              method: 'PATCH',
+              body: {
+                status: 'registered',
+                hours: act ? roundHours(act.hours) : r.hours,
+                note: 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)',
+                updated_by: 'admin'
+              }
+            })
+          )
+        );
+        await this._supaFetchDb();
+        return toUpdate.length;
+      }
+
+      if (this.useServer) {
+        const res = await this._api('POST', `/api/admin/activities/${encodeURIComponent(activityId)}/approve-all`, {});
+        return res.count;
+      }
+
+      const db = this._readLocal();
+      const act = db.activities.find((a) => a.id === activityId);
+      const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
+      let count = 0;
+      db.records = db.records.map((r) => {
+        if (r.activityId === activityId && r.status === 'pending' && !bannedSet.has(r.studentId)) {
+          count += 1;
+          return {
+            ...r,
+            status: 'registered',
+            hours: act ? roundHours(act.hours) : r.hours,
+            note: 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)',
+            updatedBy: 'admin'
+          };
+        }
+        return r;
+      });
+      this._writeLocal(db);
+      return count;
+    }
+
+    async completeAllForActivity(activityId) {
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const act = db.activities.find((a) => a.id === activityId);
+        const toUpdate = db.records.filter(
+          (r) => r.activityId === activityId && r.status === 'registered'
+        );
+        const stuIds = [...new Set(toUpdate.map((r) => r.studentId).filter(Boolean))];
+        const updatedHours = act ? roundHours(act.hours) : null;
+        await Promise.all(
+          toUpdate.map((r) =>
+            this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
+              method: 'PATCH',
+              body: {
+                status: 'approved',
+                hours: updatedHours !== null ? updatedHours : r.hours,
+                note: 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว',
+                updated_by: 'admin'
+              }
+            })
+          )
+        );
+        db.records = db.records.map((r) =>
+          r.activityId === activityId && r.status === 'registered'
+            ? { ...r, status: 'approved', hours: updatedHours !== null ? updatedHours : r.hours }
+            : r
+        );
+        await this._supaSyncDerived(db, [], stuIds);
+        await this._supaFetchDb();
+        return toUpdate.length;
+      }
+
+      if (this.useServer) {
+        const res = await this._api('POST', `/api/admin/activities/${encodeURIComponent(activityId)}/complete-all`, {});
+        return res.count;
+      }
+
+      const db = this._readLocal();
+      const act = db.activities.find((a) => a.id === activityId);
+      let count = 0;
+      db.records = db.records.map((r) => {
+        if (r.activityId === activityId && r.status === 'registered') {
+          count += 1;
+          return {
+            ...r,
+            status: 'approved',
+            hours: act ? roundHours(act.hours) : r.hours,
+            note: 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว',
+            updatedBy: 'admin'
+          };
+        }
+        return r;
+      });
+      syncStudentCollectedHours(db);
+      this._writeLocal(db);
+      return count;
+    }
+
+    async batchUpdateRecordStatus(recordIds, targetStatus, customNote) {
+      const ids = Array.isArray(recordIds) ? recordIds.filter(Boolean) : [];
+      if (!ids.length) {
+        throw new Error('กรุณาเลือกรายการนักศึกษาอย่างน้อย 1 คน');
+      }
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        const idSet = new Set(ids);
+        const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
+        let count = 0;
+        let skippedBanned = 0;
+        const patchPromises = [];
+        const actIds = new Set();
+        const stuIds = new Set();
+
+        db.records = db.records.map((r) => {
+          if (idSet.has(r.id)) {
+            if (targetStatus === 'registered' && bannedSet.has(r.studentId)) {
+              skippedBanned += 1;
+              return r;
+            }
+            count += 1;
+            if (r.activityId) actIds.add(r.activityId);
+            if (r.studentId) stuIds.add(r.studentId);
+            let defaultNote = r.note;
+            if (targetStatus === 'registered') defaultNote = 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)';
+            else if (targetStatus === 'approved') defaultNote = 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว';
+            else if (targetStatus === 'rejected') defaultNote = 'ไม่อนุมัติ / ไม่ผ่านการเข้าร่วมกิจกรรม';
+            const nextNote = customNote || defaultNote;
+            patchPromises.push(
+              this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
+                method: 'PATCH',
+                body: { status: targetStatus, note: nextNote, updated_by: 'admin' }
+              })
+            );
+            return { ...r, status: targetStatus, note: nextNote, updatedBy: 'admin' };
+          }
+          return r;
+        });
+
+        if (count === 0 && skippedBanned > 0) {
+          throw new Error('ไม่สามารถอนุมัติสมัครให้นักศึกษาที่ถูกแบนอยู่ได้ กรุณาปลดแบนก่อน');
+        }
+        await Promise.all(patchPromises);
+        await this._supaSyncDerived(db, [...actIds], [...stuIds]);
+        await this._supaFetchDb();
+        return count;
+      }
+
+      if (this.useServer) {
+        const res = await this._api('POST', '/api/admin/records/batch-status', {
+          ids,
+          status: targetStatus,
+          note: customNote || ''
+        });
+        return res.count;
+      }
+
+      const db = this._readLocal();
+      const idSet = new Set(ids);
+      const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
+      let count = 0;
+      let skippedBanned = 0;
+      db.records = db.records.map((r) => {
+        if (idSet.has(r.id)) {
+          if (targetStatus === 'registered' && bannedSet.has(r.studentId)) {
+            skippedBanned += 1;
+            return r;
+          }
+          count += 1;
+          let defaultNote = r.note;
+          if (targetStatus === 'registered') {
+            defaultNote = 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)';
+          } else if (targetStatus === 'approved') {
+            defaultNote = 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว';
+          } else if (targetStatus === 'rejected') {
+            defaultNote = 'ไม่อนุมัติ / ไม่ผ่านการเข้าร่วมกิจกรรม';
+          }
+          return {
+            ...r,
+            status: targetStatus,
+            note: customNote || defaultNote,
+            updatedBy: 'admin'
+          };
+        }
+        return r;
+      });
+      if (count === 0 && skippedBanned > 0) {
+        throw new Error('ไม่สามารถอนุมัติสมัครให้นักศึกษาที่ถูกแบนอยู่ได้ กรุณาปลดแบนก่อน');
+      }
+      syncActivityCapacityStatuses(db);
+      syncStudentCollectedHours(db);
+      this._writeLocal(db);
+      return count;
+    }
+
+    async setStudentBanStatus(studentInternalId, isBanned, reason, timingOrDays) {
+      const cleanBanned = Boolean(isBanned);
+      const cleanReason = cleanBanned ? String(reason || '').trim() : '';
+
+      let payloadDays = 0;
+      let payloadHours = 0;
+      let payloadMinutes = 0;
+      let payloadBanUntil = '';
+
+      if (cleanBanned) {
+        if (timingOrDays && typeof timingOrDays === 'object') {
+          if (timingOrDays.banUntil) {
+            const untilMs = Date.parse(timingOrDays.banUntil);
+            if (Number.isNaN(untilMs)) throw new Error('รูปแบบวันและเวลาสิ้นสุด Blacklist ไม่ถูกต้อง');
+            if (untilMs <= Date.now()) throw new Error('วันและเวลาสิ้นสุด Blacklist ต้องอยู่ในอนาคต');
+            payloadBanUntil = new Date(untilMs).toISOString();
+          } else {
+            payloadDays = Number(timingOrDays.days || 0);
+            payloadHours = Number(timingOrDays.hours || 0);
+            payloadMinutes = Number(timingOrDays.minutes || 0);
+            if (!Number.isInteger(payloadDays) || payloadDays < 0 || !Number.isInteger(payloadHours) || payloadHours < 0 || !Number.isInteger(payloadMinutes) || payloadMinutes < 0) {
+              throw new Error('จำนวนวัน/ชั่วโมง/นาทีต้องเป็นตัวเลขจำนวนเต็มตั้งแต่ 0 ขึ้นไป');
+            }
+          }
+        } else if (timingOrDays !== undefined && timingOrDays !== null && String(timingOrDays).trim() !== '') {
+          const parsed = Number(timingOrDays);
+          if (!Number.isInteger(parsed) || parsed < 0) {
+            throw new Error('จำนวนวันที่แบนต้องเป็นตัวเลขจำนวนเต็มตั้งแต่ 0 ขึ้นไป');
+          }
+          payloadDays = parsed;
+        }
+      }
+
+      if (this.useSupabase) {
+        const nowMs = Date.now();
+        let totalMinutes = 0;
+        let finalDays = 0;
+        let finalUntil = '';
+
+        if (cleanBanned) {
+          if (payloadBanUntil) {
+            const untilMs = Date.parse(payloadBanUntil);
+            totalMinutes = Math.max(1, Math.round((untilMs - nowMs) / 60000));
+            finalDays = Math.floor(totalMinutes / 1440);
+            finalUntil = new Date(untilMs).toISOString();
+          } else {
+            totalMinutes = payloadDays * 1440 + payloadHours * 60 + payloadMinutes;
+            if (totalMinutes > 0) {
+              finalDays = Math.floor(totalMinutes / 1440);
+              finalUntil = new Date(nowMs + totalMinutes * 60000).toISOString();
+            }
+          }
+        }
+
+        const rows = await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
+          method: 'PATCH',
+          prefer: 'return=representation',
+          body: {
+            is_banned: cleanBanned,
+            ban_reason: cleanReason,
+            banned_at: cleanBanned ? new Date(nowMs).toISOString() : '',
+            ban_days: cleanBanned ? finalDays : 0,
+            ban_minutes: cleanBanned ? totalMinutes : 0,
+            ban_until: cleanBanned ? finalUntil : ''
+          }
+        });
+        if (!Array.isArray(rows) || !rows.length) {
+          throw new Error('ไม่พบนักศึกษา');
+        }
+        await this._supaFetchDb();
+        return mapRowToStudent(rows[0]);
+      }
+
+      if (this.useServer) {
+        const res = await this._api('PUT', `/api/admin/students/${encodeURIComponent(studentInternalId)}/ban`, {
+          isBanned: cleanBanned,
+          reason: cleanReason,
+          days: payloadDays,
+          hours: payloadHours,
+          minutes: payloadMinutes,
+          banUntil: payloadBanUntil
+        });
+        return res.student;
+      }
+
+      const db = this._readLocal();
+      const student = db.students.find((s) => s.id === studentInternalId);
+      if (!student) throw new Error('ไม่พบนักศึกษา');
+
+      const nowMs = Date.now();
+      let totalMinutes = 0;
+      let finalDays = 0;
+      let finalUntil = '';
+
+      if (cleanBanned) {
+        if (payloadBanUntil) {
+          const untilMs = Date.parse(payloadBanUntil);
+          totalMinutes = Math.max(1, Math.round((untilMs - nowMs) / 60000));
+          finalDays = Math.floor(totalMinutes / 1440);
+          finalUntil = new Date(untilMs).toISOString();
+        } else {
+          totalMinutes = payloadDays * 1440 + payloadHours * 60 + payloadMinutes;
+          if (totalMinutes > 0) {
+            finalDays = Math.floor(totalMinutes / 1440);
+            finalUntil = new Date(nowMs + totalMinutes * 60000).toISOString();
+          }
+        }
+      }
+
+      student.isBanned = cleanBanned;
+      student.banReason = cleanReason;
+      student.bannedAt = cleanBanned ? new Date(nowMs).toISOString() : '';
+      student.banDays = cleanBanned ? finalDays : 0;
+      student.banMinutes = cleanBanned ? totalMinutes : 0;
+      student.banUntil = cleanBanned ? finalUntil : '';
+      this._writeLocal(db);
+      return student;
+    }
+
+    async updateSettings(newSettings) {
+      const domains = Array.isArray(newSettings.allowedDomains)
+        ? newSettings.allowedDomains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+        : String(newSettings.allowedDomains || '')
+            .split(',')
+            .map((d) => d.trim().toLowerCase().replace(/^@/, ''))
+            .filter(Boolean);
+
+      if (!domains.length) throw new Error('กรุณาระบุโดเมนอีเมลมหาวิทยาลัยอย่างน้อย 1 โดเมน');
+
+      const hasSemesterUpdate =
+        Object.prototype.hasOwnProperty.call(newSettings, 'semesterTerm') ||
+        Object.prototype.hasOwnProperty.call(newSettings, 'academicYear');
+      const semesterTerm = hasSemesterUpdate ? String(newSettings.semesterTerm || '').trim() : undefined;
+      const academicYear = hasSemesterUpdate ? String(newSettings.academicYear || '').trim() : undefined;
+      if (hasSemesterUpdate && semesterTerm !== '1' && semesterTerm !== '2') {
+        throw new Error('กรุณาเลือกภาคเรียนปัจจุบัน (เทอม 1 หรือ เทอม 2)');
+      }
+      if (hasSemesterUpdate && !/^\d{4}$/.test(academicYear)) {
+        throw new Error('กรุณาระบุปีการศึกษาเป็นตัวเลข พ.ศ. 4 หลัก (เช่น 2569)');
+      }
+
+      const payload = {
+        allowedDomains: domains,
+        newAdminPasswordHash: newSettings.newAdminPassword
+          ? sha256(String(newSettings.newAdminPassword))
+          : null
+      };
+      if (hasSemesterUpdate) {
+        payload.semesterTerm = semesterTerm;
+        payload.academicYear = academicYear;
+      }
+
+      if (this.useSupabase) {
+        const curDb = await this._supaFetchDb();
+        const nextSettings = {
+          ...curDb.settings,
+          allowedDomains: payload.allowedDomains
+        };
+        if (payload.newAdminPasswordHash) {
+          nextSettings.adminPasswordHash = payload.newAdminPasswordHash;
+        }
+        if (hasSemesterUpdate) {
+          nextSettings.semesterTerm = semesterTerm;
+          nextSettings.academicYear = academicYear;
+          nextSettings.currentSemester = formatSemesterLabel(semesterTerm, academicYear, '');
+        }
+        await this._supaReq('app_settings?on_conflict=id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: mapSettingsToRow(nextSettings)
+        });
+        await this._supaFetchDb();
+        return true;
+      }
+
+      if (this.useServer) {
+        await this._api('PUT', '/api/admin/settings', payload);
+        return true;
+      }
+
+      const db = this._readLocal();
+      db.settings.allowedDomains = payload.allowedDomains;
+      if (payload.newAdminPasswordHash) {
+        db.settings.adminPasswordHash = payload.newAdminPasswordHash;
+      }
+      if (hasSemesterUpdate) {
+        db.settings.semesterTerm = semesterTerm;
+        db.settings.academicYear = academicYear;
+        db.settings.currentSemester = formatSemesterLabel(semesterTerm, academicYear, '');
+      }
+      this._writeLocal(db);
+      return true;
+    }
+
+    async resetSemesterHours(password, termOptionsOrLabel) {
+      const rawPw = String(password || '');
+      if (!rawPw) {
+        throw new Error('กรุณากรอกรหัสผ่านผู้ดูแลระบบเพื่อยืนยันการรีเซ็ตชั่วโมง');
+      }
+      const passwordHash = sha256(rawPw);
+
+      let semesterTerm = '';
+      let academicYear = '';
+      let fallbackLabel = '';
+      if (termOptionsOrLabel && typeof termOptionsOrLabel === 'object') {
+        semesterTerm = String(termOptionsOrLabel.semesterTerm || '').trim();
+        academicYear = String(termOptionsOrLabel.academicYear || '').trim();
+        fallbackLabel = String(termOptionsOrLabel.termLabel || '').trim();
+      } else {
+        fallbackLabel = String(termOptionsOrLabel || '').trim();
+      }
+
+      if (semesterTerm !== '1' && semesterTerm !== '2') {
+        throw new Error('กรุณาเลือกภาคเรียนใหม่ (เทอม 1 หรือ เทอม 2)');
+      }
+      if (!/^\d{4}$/.test(academicYear)) {
+        throw new Error('กรุณาระบุปีการศึกษาใหม่เป็นตัวเลข พ.ศ. 4 หลัก (เช่น 2569)');
+      }
+
+      const cleanTermLabel = formatSemesterLabel(semesterTerm, academicYear, fallbackLabel);
+
+      if (this.useSupabase) {
+        const db = await this._supaFetchDb();
+        if (passwordHash !== db.settings.adminPasswordHash) {
+          throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง ไม่สามารถรีเซ็ตชั่วโมงได้');
+        }
+
+        const nowIso = new Date().toISOString();
+        const prevTerm = String((db.settings && db.settings.currentSemester) || '').trim();
+        const toArchive = (db.records || []).filter((r) => r.status === 'approved' && !r.termArchived);
+
+        await Promise.all(
+          toArchive.map((r) =>
+            this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
+              method: 'PATCH',
+              body: {
+                term_archived: true,
+                archived_at: nowIso,
+                archived_term_label: r.archivedTermLabel || r.termLabel || prevTerm || inferSemesterFromDate(r.date || r.createdAt).label
+              }
+            })
+          )
+        );
+
+        const resetCount = (db.students || []).length;
+        if (resetCount > 0) {
+          await this._supaReq('students?id=not.is.null', {
+            method: 'PATCH',
+            body: { hours: 0, manual_hours_offset: 0 }
+          });
+        }
+
+        const nextSettings = {
+          ...db.settings,
+          lastHoursResetAt: nowIso,
+          termResetCount: (parseInt(db.settings && db.settings.termResetCount, 10) || 0) + 1,
+          semesterTerm,
+          academicYear,
+          currentSemester: cleanTermLabel
+        };
+        await this._supaReq('app_settings?on_conflict=id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: mapSettingsToRow(nextSettings)
+        });
+        await this._supaFetchDb();
+        return {
+          ok: true,
+          resetStudentsCount: resetCount,
+          archivedRecordsCount: toArchive.length,
+          db: this.db
+        };
+      }
+
+      if (this.useServer) {
+        return await this._api('POST', '/api/admin/reset-semester', {
+          passwordHash,
+          semesterTerm,
+          academicYear,
+          termLabel: cleanTermLabel
+        });
+      }
+
+      const db = this._readLocal();
+      if (passwordHash !== db.settings.adminPasswordHash) {
+        throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง ไม่สามารถรีเซ็ตชั่วโมงได้');
+      }
+
+      const nowIso = new Date().toISOString();
+      const prevTerm = String((db.settings && db.settings.currentSemester) || '').trim();
+      let archivedCount = 0;
+
+      db.records = (db.records || []).map((r) => {
+        if (r.status === 'approved' && !r.termArchived) {
+          archivedCount += 1;
+          const next = {
+            ...r,
+            termArchived: true,
+            archivedAt: nowIso
+          };
+          if (!next.archivedTermLabel) {
+            next.archivedTermLabel = next.termLabel || prevTerm || inferSemesterFromDate(next.date || next.createdAt).label;
+          }
+          return next;
+        }
+        return r;
+      });
+
+      let resetCount = 0;
+      db.students = (db.students || []).map((s) => {
+        resetCount += 1;
+        return {
+          ...s,
+          hours: 0,
+          manualHoursOffset: 0
+        };
+      });
+
+      db.settings = {
+        ...(db.settings || {}),
+        lastHoursResetAt: nowIso,
+        termResetCount: (parseInt(db.settings && db.settings.termResetCount, 10) || 0) + 1,
+        semesterTerm,
+        academicYear,
+        currentSemester: cleanTermLabel
+      };
+
+      this._writeLocal(db);
+      return {
+        ok: true,
+        resetStudentsCount: resetCount,
+        archivedRecordsCount: archivedCount,
+        db: this.db
+      };
+    }
+
+    async importDatabase(jsonData) {
+      if (!jsonData || !Array.isArray(jsonData.students) || !Array.isArray(jsonData.activities) || !Array.isArray(jsonData.records)) {
+        throw new Error('รูปแบบไฟล์ข้อมูลไม่ถูกต้อง');
+      }
+      if (this.useSupabase) {
+        const cloned = JSON.parse(JSON.stringify(jsonData));
+        const curDb = await this._supaFetchDb();
+        cloned.settings = {
+          ...(createSeedDatabase().settings),
+          ...(cloned.settings || {}),
+          adminPasswordHash: (cloned.settings && cloned.settings.adminPasswordHash) || curDb.settings.adminPasswordHash
+        };
+        syncSemesterMetadata(cloned);
+        syncActivityCapacityStatuses(cloned);
+        syncStudentCollectedHours(cloned);
+
+        await this._supaReq('records?id=not.is.null', { method: 'DELETE' });
+        await this._supaReq('activities?id=not.is.null', { method: 'DELETE' });
+        await this._supaReq('students?id=not.is.null', { method: 'DELETE' });
+
+        await this._supaReq('app_settings?on_conflict=id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: mapSettingsToRow(cloned.settings)
+        });
+
+        const stuIds = new Set(cloned.students.map((s) => s.id));
+        const actIds = new Set(cloned.activities.map((a) => a.id));
+
+        if (cloned.students.length) {
+          await this._supaReq('students', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates',
+            body: cloned.students.map(mapStudentToRow)
+          });
+        }
+        if (cloned.activities.length) {
+          await this._supaReq('activities', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates',
+            body: cloned.activities.map(mapActivityToRow)
+          });
+        }
+        const validRecords = cloned.records
+          .filter((r) => stuIds.has(r.studentId))
+          .map((r) => ({
+            ...r,
+            activityId: r.activityId && actIds.has(r.activityId) ? r.activityId : null
+          }));
+        if (validRecords.length) {
+          await this._supaReq('records', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates',
+            body: validRecords.map(mapRecordToRow)
+          });
+        }
+        await this._supaFetchDb();
+        return true;
+      }
+      if (this.useServer) {
+        await this._api('POST', '/api/admin/import', jsonData);
+        return true;
+      }
+      this._writeLocal(jsonData);
+      return true;
+    }
+  }
+
+  global.ActivityUtils = {
+    escapeHtml,
+    sha256,
+    isUniversityEmail,
+    normalizePhoneNumber,
+    isValidPhoneNumber,
+    isValidProfileImage,
+    processProfileImage,
+    roundHours,
+    formatHours,
+    formatSemesterLabel,
+    inferSemesterFromDate,
+    getActivityTermLabel,
+    getRecordTermLabel,
+    compareActivitiesUpcoming,
+    sortActivitiesUpcoming,
+    todayIso,
+    formatDateThai,
+    formatDateTimeThai,
+    formatDurationMinutesThai,
+    formatBanDurationText,
+    getRecordStatusMeta,
+    getStudentBanMessage,
+    showToast
+  };
+
+  global.activityStore = new ActivityStore();
+})(window);
