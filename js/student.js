@@ -57,6 +57,7 @@
     heroPhone: document.getElementById('hero-student-phone'),
 
     semesterTag: document.getElementById('stu-semester-tag'),
+    realtimeBadge: document.getElementById('stu-realtime-badge'),
     collectedHours: document.getElementById('stu-collected-hours'),
     approvedCount: document.getElementById('stu-approved-count'),
     pendingCount: document.getElementById('stu-pending-count'),
@@ -188,11 +189,29 @@
     return store.db.students.find((s) => s.id === currentStudentId) || null;
   }
 
+  function renderRealtimeBadge() {
+    if (!els.realtimeBadge) return;
+    if (store.useSupabase) {
+      if (store.realtimeStatus === 'subscribed') {
+        els.realtimeBadge.textContent = '● Real-time สด';
+      } else {
+        els.realtimeBadge.textContent = '● อัปเดตอัตโนมัติ (Cloud)';
+      }
+    } else if (store.useServer) {
+      els.realtimeBadge.textContent = '● อัปเดตอัตโนมัติ';
+    } else {
+      els.realtimeBadge.textContent = '● Real-time ข้ามแท็บ';
+    }
+  }
+
   function renderStudentView() {
+    renderRealtimeBadge();
     const student = getCurrentStudent();
     if (!student) {
       currentStudentId = null;
-      sessionStorage.removeItem(CFG.STUDENT_SESSION_KEY);
+      try {
+        sessionStorage.removeItem(CFG.STUDENT_SESSION_KEY);
+      } catch (_e) {}
       els.dashView.classList.add('hidden');
       els.authView.classList.remove('hidden');
       return;
@@ -908,6 +927,37 @@
       currentStudentId = savedId;
     }
     renderStudentView();
+
+    let lastRealtimeHours = null;
+    let lastRealtimeBanned = null;
+    const syncSnapshots = () => {
+      const st = getCurrentStudent();
+      lastRealtimeHours = st ? U.roundHours(st.hours || 0) : null;
+      lastRealtimeBanned = st ? Boolean(st.isBanned) : null;
+    };
+    syncSnapshots();
+
+    store.subscribe((evt) => {
+      renderRealtimeBadge();
+      if (evt && evt.statusOnly) return;
+
+      const curStu = getCurrentStudent();
+      if (curStu) {
+        const nextHrs = U.roundHours(curStu.hours || 0);
+        const nextBanned = Boolean(curStu.isBanned);
+        if (lastRealtimeHours !== null && nextHrs !== lastRealtimeHours) {
+          U.showToast(`อัปเดตชั่วโมงสะสมล่าสุด: ${U.formatHours(nextHrs)} ชั่วโมง`, 'info');
+        }
+        if (lastRealtimeBanned !== null && nextBanned !== lastRealtimeBanned) {
+          U.showToast(nextBanned ? 'บัญชีของคุณถูกจำกัดสิทธิ์การสมัครชั่วคราว' : 'บัญชีของคุณได้รับการปลดแบนแล้ว', nextBanned ? 'error' : 'success');
+        }
+      }
+      syncSnapshots();
+      renderStudentView();
+      if (pendingJoinActivityId && !els.actDetailModal.classList.contains('hidden')) {
+        openActivityDetailModal(pendingJoinActivityId);
+      }
+    });
   }
 
   init();

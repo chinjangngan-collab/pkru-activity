@@ -19,18 +19,19 @@
       </div>
 
       <div id="admin-login-error" class="alert-box alert-error hidden"></div>
+      <div id="admin-login-status" class="form-hint" style="margin: 0 0 12px; text-align: center;"></div>
 
       <form id="admin-login-form" novalidate>
         <div class="form-grid">
           <div class="form-group full">
             <label class="form-label" for="admin-password">รหัสผ่านผู้ดูแลระบบ</label>
             <div class="input-with-toggle">
-              <input type="password" id="admin-password" class="form-control" placeholder="กรอกรหัสผ่านแอดมิน" required autofocus>
+              <input type="password" id="admin-password" class="form-control" placeholder="กรอกรหัสผ่านแอดมิน" autocomplete="current-password" required autofocus>
               <button type="button" class="input-toggle-btn" data-toggle-pw="admin-password">แสดง</button>
             </div>
           </div>
           <div class="form-group full" style="margin-top: 6px;">
-            <button type="submit" class="btn btn-primary btn-block">เข้าสู่ระบบผู้ดูแลระบบ</button>
+            <button type="submit" id="admin-login-btn" class="btn btn-primary btn-block">เข้าสู่ระบบผู้ดูแลระบบ</button>
           </div>
         </div>
       </form>
@@ -406,7 +407,7 @@
                   </div>
                   <div class="form-group full">
                     <label class="form-label" for="set-new-admin-pw">เปลี่ยนรหัสผ่านแอดมินใหม่ (เว้นว่างหากไม่ต้องการเปลี่ยน)</label>
-                    <input type="password" id="set-new-admin-pw" class="form-control" placeholder="กรอกรหัสผ่านใหม่ (อย่างน้อย 4 ตัวอักษร)">
+                    <input type="password" id="set-new-admin-pw" class="form-control" autocomplete="new-password" placeholder="กรอกรหัสผ่านใหม่ (อย่างน้อย 4 ตัวอักษร)">
                   </div>
                   <div class="form-group full">
                     <button type="submit" class="btn btn-primary">บันทึกการตั้งค่า</button>
@@ -446,7 +447,7 @@
                   </div>
                   <div class="form-group">
                     <label class="form-label" for="supa-anon-key">Supabase Publishable / Anon Key</label>
-                    <input type="password" id="supa-anon-key" class="form-control" placeholder="sb_publishable_... หรือ eyJhbGciOi...">
+                    <input type="password" id="supa-anon-key" class="form-control" autocomplete="off" placeholder="sb_publishable_... หรือ eyJhbGciOi...">
                   </div>
                   <div class="form-group full" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                     <button type="submit" class="btn btn-primary">ทดสอบและเชื่อมต่อ Supabase</button>
@@ -483,7 +484,7 @@
                   </div>
                   <div class="form-group full">
                     <label class="form-label" for="reset-term-password">รหัสผ่านแอดมินเพื่อยืนยันการรีเซ็ตชั่วโมง <span class="required-tag">*</span></label>
-                    <input type="password" id="reset-term-password" class="form-control" placeholder="กรอกรหัสผ่านผู้ดูแลระบบ" required>
+                    <input type="password" id="reset-term-password" class="form-control" autocomplete="new-password" placeholder="กรอกรหัสผ่านผู้ดูแลระบบ" required>
                     <span class="form-hint">ต้องใส่รหัสผ่านผู้ดูแลระบบและกดยืนยันซ้ำอีกครั้งก่อนล้างชั่วโมง (พร้อมบันทึกเทอมและปีการศึกษาใหม่ให้อัตโนมัติ)</span>
                   </div>
                   <div class="form-group full" style="display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap;">

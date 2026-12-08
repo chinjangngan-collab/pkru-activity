@@ -433,6 +433,117 @@
     return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   }
 
+  function computeDbSignature(db) {
+    if (!db) return '';
+    const s = db.settings || {};
+    const domains = Array.isArray(s.allowedDomains) ? s.allowedDomains.join(',') : '';
+    const settingsSig = [
+      domains,
+      s.adminPasswordHash || '',
+      s.semesterTerm || '',
+      s.academicYear || '',
+      s.currentSemester || '',
+      s.lastHoursResetAt || '',
+      s.termResetCount || 0
+    ].join('|');
+
+    const studentsSig = (db.students || [])
+      .map((st) => {
+        const av = st.avatar ? `${st.avatar.length}:${st.avatar.slice(-16)}` : '';
+        return [
+          st.id,
+          st.studentId,
+          st.fullName,
+          st.email,
+          st.phone || '',
+          st.faculty,
+          st.major,
+          st.year,
+          roundHours(st.hours || 0),
+          roundHours(st.manualHoursOffset || 0),
+          st.isBanned ? 1 : 0,
+          st.banReason || '',
+          st.banUntil || '',
+          av
+        ].join('~');
+      })
+      .join(';');
+
+    const actsSig = (db.activities || [])
+      .map((a) =>
+        [
+          a.id,
+          a.title,
+          a.category,
+          a.date,
+          a.time || '',
+          a.location || '',
+          roundHours(a.hours || 0),
+          a.maxParticipants || 0,
+          a.status,
+          a.autoClosedFull ? 1 : 0,
+          a.semesterTerm || '',
+          a.academicYear || '',
+          a.termLabel || '',
+          a.description || ''
+        ].join('~')
+      )
+      .join(';');
+
+    const recsSig = (db.records || [])
+      .map((r) =>
+        [
+          r.id,
+          r.studentId,
+          r.activityId || '',
+          r.title,
+          r.category || '',
+          r.date || '',
+          roundHours(r.hours || 0),
+          r.status,
+          r.note || '',
+          r.applicantStudentId || '',
+          r.applicantName || '',
+          r.applicantPhone || '',
+          r.applicantNote || '',
+          r.termArchived ? 1 : 0,
+          r.termLabel || '',
+          r.archivedTermLabel || ''
+        ].join('~')
+      )
+      .join(';');
+
+    return `${settingsSig}||${(db.students || []).length}:${studentsSig}||${(db.activities || []).length}:${actsSig}||${(db.records || []).length}:${recsSig}`;
+  }
+
+  let supabaseSdkPromise = null;
+  function loadSupabaseSdkOnce() {
+    if (global.supabase && typeof global.supabase.createClient === 'function') {
+      return Promise.resolve(global.supabase);
+    }
+    if (supabaseSdkPromise) return supabaseSdkPromise;
+    if (typeof document === 'undefined' || !document.head) {
+      return Promise.resolve(null);
+    }
+    supabaseSdkPromise = new Promise((resolve) => {
+      const done = (val) => resolve(val);
+      const timer = setTimeout(() => done(null), 6000);
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+      script.async = true;
+      script.onload = () => {
+        clearTimeout(timer);
+        done(global.supabase && typeof global.supabase.createClient === 'function' ? global.supabase : null);
+      };
+      script.onerror = () => {
+        clearTimeout(timer);
+        done(null);
+      };
+      document.head.appendChild(script);
+    });
+    return supabaseSdkPromise;
+  }
+
   /**
    * โครงสร้างฐานข้อมูลเริ่มต้นสำหรับเปิดใช้งานครั้งแรก
    */
@@ -584,6 +695,20 @@
     return { url: '', anonKey: '', source: 'none' };
   }
 
+  function normalizeAdminPasswordHash(rawHash, fallbackHash) {
+    const clean = String(rawHash || '').trim().toLowerCase();
+    const fallback = fallbackHash || sha256('1223');
+    if (
+      !clean ||
+      clean === '1223' ||
+      clean === 'bad37803e50c60fec774a7aeac4946e2594203f49d4c7237f3fa16b23ba48b79' ||
+      !/^[a-f0-9]{64}$/.test(clean)
+    ) {
+      return fallback;
+    }
+    return clean;
+  }
+
   function mapRowToSettings(row, fallbackSeed) {
     const base = (fallbackSeed && fallbackSeed.settings) || createSeedDatabase().settings;
     if (!row) return { ...base };
@@ -598,10 +723,7 @@
         // keep default
       }
     }
-    let adminPwHash = row.admin_password_hash || base.adminPasswordHash;
-    if (adminPwHash === 'bad37803e50c60fec774a7aeac4946e2594203f49d4c7237f3fa16b23ba48b79') {
-      adminPwHash = base.adminPasswordHash;
-    }
+    const adminPwHash = normalizeAdminPasswordHash(row.admin_password_hash, base.adminPasswordHash);
     return {
       allowedDomains: domains,
       adminUsername: row.admin_username || base.adminUsername,
@@ -858,9 +980,22 @@
       this.useSupabase = false;
       this.useServer = false;
       this.storageMode = 'local';
+      this.realtimeStatus = 'idle';
       this.supabaseConfig = { url: '', anonKey: '', source: 'none' };
       this.supabaseError = '';
       this.db = null;
+      this._listeners = new Set();
+      this._instanceId = generateId('tab');
+      this._lastSig = '';
+      this._syncPromise = null;
+      this._isPollingSync = false;
+      this._pollTimer = null;
+      this._supaChannel = null;
+      this._supaClient = null;
+      this._supaClientKey = '';
+      this._supaDebounceTimer = null;
+      this._broadcast = null;
+      this._realtimeBound = false;
     }
 
     getSupabaseStatus() {
@@ -871,8 +1006,256 @@
         url: cfg.url,
         anonKey: cfg.anonKey,
         source: cfg.source,
+        realtimeStatus: this.realtimeStatus,
         error: this.supabaseError || ''
       };
+    }
+
+    subscribe(listener) {
+      if (typeof listener !== 'function') return () => {};
+      this._listeners.add(listener);
+      this._ensureRealtimeStarted();
+      return () => {
+        this._listeners.delete(listener);
+        if (!this._listeners.size) {
+          this.stopRealtime();
+        }
+      };
+    }
+
+    _emitChange(source, statusOnly) {
+      this._listeners.forEach((fn) => {
+        try {
+          fn({
+            db: this.db,
+            source: source || 'sync',
+            statusOnly: Boolean(statusOnly),
+            storageMode: this.storageMode,
+            realtimeStatus: this.realtimeStatus
+          });
+        } catch (_err) {
+          // ignore listener error to avoid breaking sync loop
+        }
+      });
+    }
+
+    _setRealtimeStatus(nextStatus) {
+      if (this.realtimeStatus === nextStatus) return;
+      this.realtimeStatus = nextStatus;
+      this._emitChange('status', true);
+    }
+
+    _broadcastSync(sig) {
+      if (!this._broadcast) return;
+      try {
+        this._broadcast.postMessage({
+          type: 'db-updated',
+          sig: sig || '',
+          sender: this._instanceId,
+          ts: Date.now()
+        });
+      } catch (_err) {
+        // ignore channel errors
+      }
+    }
+
+    _notifyDataUpdated(db) {
+      const nextSig = computeDbSignature(db);
+      const changed = Boolean(this._lastSig && nextSig !== this._lastSig);
+      this._lastSig = nextSig;
+      if (!this._isPollingSync && changed) {
+        this._broadcastSync(nextSig);
+      }
+      return changed;
+    }
+
+    async syncIfChanged(source) {
+      if (this._initPromise) {
+        try {
+          await this._initPromise;
+        } catch (_e) {
+          return false;
+        }
+      }
+      if (this._syncPromise) {
+        return await this._syncPromise;
+      }
+      this._syncPromise = (async () => {
+        const prevSig = this._lastSig || computeDbSignature(this.db);
+        this._isPollingSync = true;
+        try {
+          await this.refresh();
+        } catch (_err) {
+          return false;
+        } finally {
+          this._isPollingSync = false;
+        }
+        const nextSig = computeDbSignature(this.db);
+        this._lastSig = nextSig;
+        if (nextSig !== prevSig) {
+          this._emitChange(source || 'sync', false);
+          return true;
+        }
+        return false;
+      })();
+      try {
+        return await this._syncPromise;
+      } finally {
+        this._syncPromise = null;
+      }
+    }
+
+    _ensureRealtimeStarted() {
+      if (!this._realtimeBound) {
+        this._realtimeBound = true;
+        if (typeof global.BroadcastChannel === 'function') {
+          try {
+            this._broadcast = new global.BroadcastChannel('pkru_activity_sync_v1');
+            this._broadcast.addEventListener('message', (evt) => {
+              const data = evt && evt.data;
+              if (!data || data.type !== 'db-updated' || data.sender === this._instanceId) return;
+              this.syncIfChanged('broadcast');
+            });
+          } catch (_err) {
+            this._broadcast = null;
+          }
+        }
+        if (global.addEventListener) {
+          global.addEventListener('storage', (evt) => {
+            if (!evt) return;
+            if (evt.key === CFG.STORAGE_KEY) {
+              this.syncIfChanged('storage');
+            } else if (evt.key === CFG.SUPABASE_OVERRIDE_KEY) {
+              this.init().then(() => this._emitChange('config', false)).catch(() => {});
+            }
+          });
+          global.addEventListener('focus', () => {
+            this.syncIfChanged('focus');
+          });
+        }
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+              this.syncIfChanged('visibility');
+            }
+          });
+        }
+      }
+      this._restartRealtime();
+    }
+
+    _clearPollTimer() {
+      if (this._pollTimer) {
+        clearInterval(this._pollTimer);
+        this._pollTimer = null;
+      }
+    }
+
+    _schedulePollTimer(intervalMs) {
+      this._clearPollTimer();
+      this._pollTimer = setInterval(() => {
+        if (typeof document !== 'undefined' && document.hidden) return;
+        this.syncIfChanged('poll');
+      }, intervalMs);
+    }
+
+    _teardownSupabaseChannel() {
+      if (this._supaDebounceTimer) {
+        clearTimeout(this._supaDebounceTimer);
+        this._supaDebounceTimer = null;
+      }
+      if (this._supaChannel && this._supaClient && typeof this._supaClient.removeChannel === 'function') {
+        try {
+          this._supaClient.removeChannel(this._supaChannel);
+        } catch (_e) {}
+      }
+      this._supaChannel = null;
+    }
+
+    stopRealtime() {
+      this._clearPollTimer();
+      this._teardownSupabaseChannel();
+      this._setRealtimeStatus('idle');
+    }
+
+    _restartRealtime() {
+      this._clearPollTimer();
+      this._teardownSupabaseChannel();
+      if (!this._listeners.size) return;
+
+      if (this.useSupabase) {
+        this._setRealtimeStatus('connecting');
+        this._schedulePollTimer(4000);
+        this._startSupabaseRealtime();
+      } else if (this.useServer) {
+        this._setRealtimeStatus('polling');
+        this._schedulePollTimer(4000);
+      } else {
+        this._setRealtimeStatus('local');
+        this._schedulePollTimer(5000);
+      }
+    }
+
+    async _startSupabaseRealtime() {
+      if (!this.useSupabase || !this._listeners.size) return;
+      const cfg = this.supabaseConfig && this.supabaseConfig.url ? this.supabaseConfig : getConfiguredSupabase();
+      if (!cfg.url || !cfg.anonKey) return;
+
+      const sdk = await loadSupabaseSdkOnce();
+      if (!sdk || !this.useSupabase || !this._listeners.size) {
+        this._setRealtimeStatus('polling');
+        return;
+      }
+
+      const activeCfg = this.supabaseConfig && this.supabaseConfig.url ? this.supabaseConfig : getConfiguredSupabase();
+      const clientKey = `${activeCfg.url}|${activeCfg.anonKey}`;
+      if (!this._supaClient || this._supaClientKey !== clientKey) {
+        try {
+          this._supaClient = sdk.createClient(activeCfg.url, activeCfg.anonKey, {
+            auth: {
+              persistSession: false,
+              autoRefreshToken: false,
+              detectSessionInUrl: false
+            }
+          });
+          this._supaClientKey = clientKey;
+        } catch (_err) {
+          this._setRealtimeStatus('polling');
+          return;
+        }
+      }
+
+      this._teardownSupabaseChannel();
+      const scheduleRealtimeRefresh = () => {
+        if (this._supaDebounceTimer) clearTimeout(this._supaDebounceTimer);
+        this._supaDebounceTimer = setTimeout(() => {
+          this._supaDebounceTimer = null;
+          this.syncIfChanged('supabase-realtime');
+        }, 180);
+      };
+
+      try {
+        const channel = this._supaClient
+          .channel(`pkru_activity_realtime_${this._instanceId}_${Date.now()}`)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'activities' }, scheduleRealtimeRefresh)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, scheduleRealtimeRefresh);
+
+        this._supaChannel = channel;
+        channel.subscribe((status) => {
+          if (this._supaChannel !== channel || !this.useSupabase) return;
+          if (status === 'SUBSCRIBED') {
+            this._setRealtimeStatus('subscribed');
+            this._schedulePollTimer(15000);
+          } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            this._setRealtimeStatus('polling');
+            this._schedulePollTimer(4000);
+          }
+        });
+      } catch (_err) {
+        this._setRealtimeStatus('polling');
+      }
     }
 
     async _supaReq(path, options) {
@@ -897,12 +1280,30 @@
         headers['Content-Type'] = 'application/json';
       }
 
-      const res = await fetch(`${cfg.url}/rest/v1/${path}`, {
-        method,
-        headers,
-        cache: 'no-store',
-        body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined
-      });
+      const timeoutMs = opt.timeoutMs || 12000;
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timerId = controller
+        ? setTimeout(() => {
+            try { controller.abort(); } catch (_e) {}
+          }, timeoutMs)
+        : null;
+      let res;
+      try {
+        res = await fetch(`${cfg.url}/rest/v1/${path}`, {
+          method,
+          headers,
+          cache: 'no-store',
+          signal: controller ? controller.signal : undefined,
+          body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined
+        });
+      } catch (fetchErr) {
+        if (fetchErr && fetchErr.name === 'AbortError') {
+          throw new Error('เชื่อมต่อ Supabase เกินเวลาที่กำหนด กรุณาตรวจสอบอินเทอร์เน็ตหรือ Project URL');
+        }
+        throw fetchErr;
+      } finally {
+        if (timerId) clearTimeout(timerId);
+      }
       const text = await res.text();
       let data = null;
       try {
@@ -937,15 +1338,25 @@
 
       const seed = createSeedDatabase();
       let settings;
+      let needsPwHashHeal = false;
       if (!Array.isArray(settingsRows) || !settingsRows.length) {
         settings = seed.settings;
-        await this._supaReq('app_settings?on_conflict=id', {
-          method: 'POST',
-          prefer: 'resolution=merge-duplicates,return=representation',
-          body: mapSettingsToRow(settings)
-        });
+        try {
+          await this._supaReq('app_settings?on_conflict=id', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates,return=representation',
+            body: mapSettingsToRow(settings)
+          });
+        } catch (seedErr) {
+          if (global.console && global.console.warn) {
+            global.console.warn('Supabase app_settings seed warning:', seedErr && seedErr.message ? seedErr.message : seedErr);
+          }
+        }
       } else {
         settings = mapRowToSettings(settingsRows[0], seed);
+        if (settingsRows[0].admin_password_hash !== settings.adminPasswordHash) {
+          needsPwHashHeal = true;
+        }
       }
 
       const students = (Array.isArray(studentRows) ? studentRows : []).map(mapRowToStudent);
@@ -962,16 +1373,22 @@
       syncStudentCollectedHours(db);
 
       const patches = [];
-      if (semDirty) {
+      if (semDirty || needsPwHashHeal) {
+        const patchBody = {
+          updated_at: new Date().toISOString()
+        };
+        if (semDirty) {
+          patchBody.semester_term = db.settings.semesterTerm;
+          patchBody.academic_year = db.settings.academicYear;
+          patchBody.current_semester = db.settings.currentSemester;
+        }
+        if (needsPwHashHeal) {
+          patchBody.admin_password_hash = db.settings.adminPasswordHash;
+        }
         patches.push(
           this._supaReq('app_settings?id=eq.main', {
             method: 'PATCH',
-            body: {
-              semester_term: db.settings.semesterTerm,
-              academic_year: db.settings.academicYear,
-              current_semester: db.settings.currentSemester,
-              updated_at: new Date().toISOString()
-            }
+            body: patchBody
           })
         );
       }
@@ -1025,10 +1442,20 @@
         }
       });
       if (patches.length) {
-        await Promise.all(patches);
+        await Promise.all(
+          patches.map((p) =>
+            Promise.resolve(p).catch((patchErr) => {
+              if (global.console && global.console.warn) {
+                global.console.warn('Supabase background sync warning:', patchErr && patchErr.message ? patchErr.message : patchErr);
+              }
+              return null;
+            })
+          )
+        );
       }
 
       this.db = db;
+      this._notifyDataUpdated(db);
       return db;
     }
 
@@ -1094,6 +1521,9 @@
       this.storageMode = 'supabase';
       this.supabaseError = '';
       await this.refresh();
+      if (this._listeners.size) {
+        this._restartRealtime();
+      }
       return true;
     }
 
@@ -1129,7 +1559,7 @@
 
         if (this.supabaseConfig.url && this.supabaseConfig.anonKey) {
           try {
-            await this._supaReq('app_settings?select=id&limit=1');
+            await this._supaReq('app_settings?select=id&limit=1', { timeoutMs: 8000 });
             this.useSupabase = true;
             this.storageMode = 'supabase';
             await this.refresh();
@@ -1158,7 +1588,12 @@
         return this.db;
       };
       this._initPromise = runInit();
-      return await this._initPromise;
+      const loadedDb = await this._initPromise;
+      this._lastSig = computeDbSignature(loadedDb);
+      if (this._listeners.size) {
+        this._restartRealtime();
+      }
+      return loadedDb;
     }
 
     _readLocal() {
@@ -1168,11 +1603,10 @@
           const parsed = JSON.parse(raw);
           if (parsed && parsed.settings && Array.isArray(parsed.students)) {
             let dirty = false;
-            if (
-              parsed.settings.adminPasswordHash === sha256('pkruadmin2026') ||
-              parsed.settings.adminPasswordHash === 'bad37803e50c60fec774a7aeac4946e2594203f49d4c7237f3fa16b23ba48b79'
-            ) {
-              parsed.settings.adminPasswordHash = sha256('1223');
+            const defaultAdminHash = sha256('1223');
+            const normalizedAdminHash = normalizeAdminPasswordHash(parsed.settings.adminPasswordHash, defaultAdminHash);
+            if (parsed.settings.adminPasswordHash !== normalizedAdminHash) {
+              parsed.settings.adminPasswordHash = normalizedAdminHash;
               dirty = true;
             }
             parsed.students.forEach((s) => {
@@ -1245,6 +1679,7 @@
       } catch (err) {
         throw new Error('พื้นที่จัดเก็บในเบราว์เซอร์เต็ม กรุณาลดขนาดรูปภาพหรือใช้โหมดเซิร์ฟเวอร์');
       }
+      this._notifyDataUpdated(data);
     }
 
     async refresh() {
@@ -1255,9 +1690,13 @@
         const res = await fetch('/api/data', { cache: 'no-store' });
         if (!res.ok) throw new Error('ไม่สามารถโหลดข้อมูลจากเซิร์ฟเวอร์ได้');
         this.db = await res.json();
+        this._notifyDataUpdated(this.db);
         return this.db;
       }
       this.db = this._readLocal();
+      if (!this._lastSig) {
+        this._lastSig = computeDbSignature(this.db);
+      }
       return this.db;
     }
 
@@ -1280,6 +1719,7 @@
       }
       if (payload && payload.db) {
         this.db = payload.db;
+        this._notifyDataUpdated(this.db);
       }
       return payload;
     }
@@ -1761,6 +2201,7 @@
       }
 
       const db = this._readLocal();
+      this.db = db;
       if (passwordHash !== db.settings.adminPasswordHash) {
         throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง');
       }

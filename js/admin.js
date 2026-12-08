@@ -20,6 +20,8 @@
     dashView: document.getElementById('admin-dashboard-view'),
     loginForm: document.getElementById('admin-login-form'),
     loginError: document.getElementById('admin-login-error'),
+    loginStatus: document.getElementById('admin-login-status'),
+    loginBtn: document.getElementById('admin-login-btn'),
     adminPassword: document.getElementById('admin-password'),
 
     sidebar: document.getElementById('admin-sidebar'),
@@ -211,10 +213,49 @@
     return (store.db.students || []).find((s) => s.id === id) || null;
   }
 
-  function renderAll() {
+  function renderLoginConnectionStatus(initializing) {
+    if (!els.loginStatus) return;
+    if (initializing) {
+      els.loginStatus.textContent = 'กำลังตรวจสอบการเชื่อมต่อฐานข้อมูล...';
+      els.loginStatus.style.color = 'var(--text-muted)';
+      return;
+    }
+    const supa = store.getSupabaseStatus();
+    if (supa.active) {
+      els.loginStatus.textContent = 'โหมดฐานข้อมูล: เชื่อมต่อ Supabase (Cloud) พร้อมใช้งาน';
+      els.loginStatus.style.color = 'var(--success-text)';
+    } else if (supa.configured && supa.error) {
+      els.loginStatus.textContent = `ไม่สามารถเชื่อม Supabase (${supa.error}) — กำลังใช้โหมดสำรองในเครื่อง`;
+      els.loginStatus.style.color = 'var(--warning-text)';
+    } else if (store.useServer) {
+      els.loginStatus.textContent = 'โหมดฐานข้อมูล: เซิร์ฟเวอร์ท้องถิ่น (data/db.json)';
+      els.loginStatus.style.color = 'var(--text-muted)';
+    } else {
+      els.loginStatus.textContent = 'โหมดฐานข้อมูล: เบราว์เซอร์ (localStorage)';
+      els.loginStatus.style.color = 'var(--text-muted)';
+    }
+  }
+
+  function updateSidebarStorageLabel() {
+    if (!els.sidebarStorageMode) return;
+    if (store.useSupabase) {
+      els.sidebarStorageMode.textContent = store.realtimeStatus === 'subscribed'
+        ? 'โหมดฐานข้อมูล: Supabase (Real-time)'
+        : 'โหมดฐานข้อมูล: Supabase (อัปเดตอัตโนมัติ)';
+    } else if (store.useServer) {
+      els.sidebarStorageMode.textContent = 'โหมดฐานข้อมูล: เซิร์ฟเวอร์ (อัปเดตอัตโนมัติ)';
+    } else {
+      els.sidebarStorageMode.textContent = 'โหมดฐานข้อมูล: เบราว์เซอร์ (Real-time ข้ามแท็บ)';
+    }
+  }
+
+  function renderAll(options) {
+    const opts = options || {};
+    const fromRealtime = Boolean(opts.fromRealtime);
     if (!currentAdmin || !store.db) {
       els.dashView.classList.add('hidden');
       els.loginView.classList.remove('hidden');
+      renderLoginConnectionStatus(false);
       return;
     }
 
@@ -222,13 +263,7 @@
     els.dashView.classList.remove('hidden');
 
     els.sidebarAdminName.textContent = currentAdmin.displayName || 'ผู้ดูแลระบบ';
-    if (store.useSupabase) {
-      els.sidebarStorageMode.textContent = 'โหมดฐานข้อมูล: Supabase (Cloud PostgreSQL)';
-    } else if (store.useServer) {
-      els.sidebarStorageMode.textContent = 'โหมดฐานข้อมูล: เซิร์ฟเวอร์ (data/db.json)';
-    } else {
-      els.sidebarStorageMode.textContent = 'โหมดฐานข้อมูล: เบราว์เซอร์ (localStorage)';
-    }
+    updateSidebarStorageLabel();
 
     const currentTermLabel = String((store.db.settings && store.db.settings.currentSemester) || '').trim();
     els.sidebarSemesterBadge.textContent = currentTermLabel
@@ -264,16 +299,24 @@
     renderHoursSection();
     renderStudentsTable();
     renderHistoryAuditSection();
-    renderSettingsSection();
+    const editingSettings = Boolean(
+      fromRealtime &&
+      els.sections.settings &&
+      document.activeElement &&
+      els.sections.settings.contains(document.activeElement)
+    );
+    if (!editingSettings) {
+      renderSettingsSection();
+    }
     if (adminCalendar) {
       adminCalendar.render();
     }
 
     if (activeParticipantsActivityId && !els.participantsModal.classList.contains('hidden')) {
-      renderParticipantsModal(activeParticipantsActivityId);
+      renderParticipantsModal(activeParticipantsActivityId, { preserveChecked: fromRealtime });
     }
     if (activeStudentHoursId && !els.stuHoursModal.classList.contains('hidden')) {
-      renderStudentHoursModal(activeStudentHoursId);
+      renderStudentHoursModal(activeStudentHoursId, { preserveHoursInput: fromRealtime });
     }
   }
 
@@ -852,6 +895,8 @@
     els.setAllowedDomains.value = (settings.allowedDomains || CFG.ALLOWED_EMAIL_DOMAINS).join(', ');
     els.setSemesterTerm.value = curTerm;
     els.setAcademicYear.value = curYear;
+    els.setNewAdminPw.value = '';
+    els.resetTermPassword.value = '';
     updateSettingsTermPreview();
 
     const students = store.db.students || [];
@@ -957,10 +1002,18 @@
     els.activityModal.classList.remove('hidden');
   }
 
-  function renderParticipantsModal(activityId) {
+  function renderParticipantsModal(activityId, options) {
+    const preserveChecked = Boolean(options && options.preserveChecked);
+    const previouslyCheckedIds = preserveChecked
+      ? new Set([...els.participantsTbody.querySelectorAll('.participant-check:checked')].map((cb) => cb.value))
+      : null;
+
     activeParticipantsActivityId = activityId;
     const act = (store.db.activities || []).find((a) => a.id === activityId);
-    if (!act) return;
+    if (!act) {
+      if (preserveChecked) els.participantsModal.classList.add('hidden');
+      return;
+    }
 
     const allList = (store.db.records || []).filter((r) => r.activityId === activityId);
     const pendingCount = allList.filter((r) => r.status === 'pending').length;
@@ -979,7 +1032,9 @@
 
     els.btnApproveAllParticipants.disabled = pendingCount === 0;
     els.btnCompleteAllParticipants.disabled = registeredCount === 0;
-    els.participantsSelectAll.checked = false;
+    if (!preserveChecked) {
+      els.participantsSelectAll.checked = false;
+    }
 
     if (!list.length) {
       els.participantsTbody.innerHTML = `
@@ -1016,9 +1071,10 @@
           const appStuId = r.applicantStudentId || (stu ? stu.studentId : '');
           const appEmail = r.applicantEmail || (stu ? stu.email : '-');
           const appSub = [appStuId, appPhone ? `โทร ${appPhone}` : '', r.applicantFaculty ? `${r.applicantFaculty}${r.applicantMajor ? ' • ' + r.applicantMajor : ''}` : ''].filter(Boolean).join(' • ');
+          const isCheckedAttr = previouslyCheckedIds && previouslyCheckedIds.has(r.id) ? 'checked' : '';
           return `
             <tr>
-              <td><input type="checkbox" class="participant-check" value="${U.escapeHtml(r.id)}"></td>
+              <td><input type="checkbox" class="participant-check" value="${U.escapeHtml(r.id)}" ${isCheckedAttr}></td>
               <td>
                 ${
                   stu
@@ -1113,7 +1169,8 @@
     els.recordModal.classList.remove('hidden');
   }
 
-  function renderStudentHoursModal(studentInternalId) {
+  function renderStudentHoursModal(studentInternalId, options) {
+    const preserveHoursInput = Boolean(options && options.preserveHoursInput);
     activeStudentHoursId = studentInternalId;
     const stu = getStudentById(studentInternalId);
     if (!stu) return;
@@ -1125,7 +1182,10 @@
 
     els.stuHoursModalTitle.textContent = `แก้ไขชั่วโมงของแต่ละคน: ${stu.fullName}`;
     els.editStuHoursId.value = stu.id;
-    els.editStuHoursVal.value = stuHours;
+    const editingHoursField = Boolean(preserveHoursInput && els.editStuHoursVal && document.activeElement === els.editStuHoursVal);
+    if (!editingHoursField) {
+      els.editStuHoursVal.value = stuHours;
+    }
 
     els.stuHoursProfileBox.innerHTML = `
       <div class="student-cell">
@@ -1427,23 +1487,46 @@
     els.loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       els.loginError.classList.add('hidden');
+      els.loginError.textContent = '';
+      if (els.loginBtn) {
+        els.loginBtn.disabled = true;
+        els.loginBtn.textContent = 'กำลังตรวจสอบ...';
+      }
       try {
         const admin = await store.loginAdmin(els.adminPassword.value);
         currentAdmin = admin;
-        sessionStorage.setItem(CFG.ADMIN_SESSION_KEY, JSON.stringify(admin));
+        try {
+          sessionStorage.setItem(CFG.ADMIN_SESSION_KEY, JSON.stringify(admin));
+        } catch (_storageErr) {
+          // ignore storage access errors in restricted contexts
+        }
         els.loginForm.reset();
-        await store.refresh();
+        if (!store.db) {
+          await store.refresh();
+        }
         renderAll();
         U.showToast('เข้าสู่ระบบแอดมินสำเร็จ', 'success');
       } catch (err) {
-        els.loginError.textContent = err.message;
+        const msg = (err && err.message) || 'ไม่สามารถเข้าสู่ระบบผู้ดูแลระบบได้';
+        els.loginError.textContent = msg;
         els.loginError.classList.remove('hidden');
+        renderLoginConnectionStatus(false);
+        U.showToast(msg, 'error');
+      } finally {
+        if (els.loginBtn) {
+          els.loginBtn.disabled = false;
+          els.loginBtn.textContent = 'เข้าสู่ระบบผู้ดูแลระบบ';
+        }
       }
     });
 
     els.adminLogoutBtn.addEventListener('click', () => {
       currentAdmin = null;
-      sessionStorage.removeItem(CFG.ADMIN_SESSION_KEY);
+      try {
+        sessionStorage.removeItem(CFG.ADMIN_SESSION_KEY);
+      } catch (_storageErr) {
+        // ignore storage access errors
+      }
       renderAll();
       U.showToast('ออกจากระบบผู้ดูแลระบบแล้ว', 'info');
     });
@@ -1853,6 +1936,10 @@
         U.showToast('รหัสผ่านแอดมินใหม่ต้องมีอย่างน้อย 4 ตัวอักษร', 'error');
         return;
       }
+      if (newPw && !confirm('มีการกรอกรหัสผ่านแอดมินใหม่ในช่องเปลี่ยนรหัสผ่าน ต้องการเปลี่ยนรหัสผ่านแอดมินใช่หรือไม่?')) {
+        els.setNewAdminPw.value = '';
+        return;
+      }
       try {
         await store.updateSettings({
           allowedDomains: els.setAllowedDomains.value,
@@ -2014,7 +2101,9 @@
       onAddActivityOnDate: (dateStr) => openActivityModal(null, dateStr)
     });
     bindEvents();
+    renderLoginConnectionStatus(true);
     await store.init();
+    renderLoginConnectionStatus(false);
 
     try {
       const saved = sessionStorage.getItem(CFG.ADMIN_SESSION_KEY);
@@ -2025,6 +2114,18 @@
       currentAdmin = null;
     }
     renderAll();
+
+    store.subscribe((evt) => {
+      if (!currentAdmin) {
+        renderLoginConnectionStatus(false);
+        return;
+      }
+      if (evt && evt.statusOnly) {
+        updateSidebarStorageLabel();
+        return;
+      }
+      renderAll({ fromRealtime: true });
+    });
   }
 
   init();
