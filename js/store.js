@@ -598,11 +598,15 @@
         // keep default
       }
     }
+    let adminPwHash = row.admin_password_hash || base.adminPasswordHash;
+    if (adminPwHash === 'bad37803e50c60fec774a7aeac4946e2594203f49d4c7237f3fa16b23ba48b79') {
+      adminPwHash = base.adminPasswordHash;
+    }
     return {
       allowedDomains: domains,
       adminUsername: row.admin_username || base.adminUsername,
       adminDisplayName: row.admin_display_name || base.adminDisplayName,
-      adminPasswordHash: row.admin_password_hash || base.adminPasswordHash,
+      adminPasswordHash: adminPwHash,
       semesterTerm: row.semester_term || '',
       academicYear: row.academic_year || '',
       currentSemester: row.current_semester || '',
@@ -774,6 +778,8 @@
       created_at: r.createdAt || new Date().toISOString()
     };
   }
+
+  function syncActivityCapacityStatuses(db) {
     if (!db || !Array.isArray(db.activities)) return false;
     let dirty = false;
     const records = Array.isArray(db.records) ? db.records : [];
@@ -1114,41 +1120,45 @@
     }
 
     async init() {
-      this.useSupabase = false;
-      this.useServer = false;
-      this.storageMode = 'local';
-      this.supabaseError = '';
-      this.supabaseConfig = getConfiguredSupabase();
+      const runInit = async () => {
+        this.useSupabase = false;
+        this.useServer = false;
+        this.storageMode = 'local';
+        this.supabaseError = '';
+        this.supabaseConfig = getConfiguredSupabase();
 
-      if (this.supabaseConfig.url && this.supabaseConfig.anonKey) {
-        try {
-          await this._supaReq('app_settings?select=id&limit=1');
-          this.useSupabase = true;
-          this.storageMode = 'supabase';
-          await this.refresh();
-          return this.db;
-        } catch (err) {
-          this.useSupabase = false;
-          this.supabaseError = err.message || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
-        }
-      }
-
-      if (global.location && /^https?:$/i.test(global.location.protocol)) {
-        try {
-          const res = await fetch('/api/health', { cache: 'no-store' });
-          if (res.ok) {
-            const health = await res.json();
-            if (health && health.ok) {
-              this.useServer = true;
-              this.storageMode = 'server';
-            }
+        if (this.supabaseConfig.url && this.supabaseConfig.anonKey) {
+          try {
+            await this._supaReq('app_settings?select=id&limit=1');
+            this.useSupabase = true;
+            this.storageMode = 'supabase';
+            await this.refresh();
+            return this.db;
+          } catch (err) {
+            this.useSupabase = false;
+            this.supabaseError = err.message || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
           }
-        } catch (_err) {
-          this.useServer = false;
         }
-      }
-      await this.refresh();
-      return this.db;
+
+        if (global.location && /^https?:$/i.test(global.location.protocol)) {
+          try {
+            const res = await fetch('/api/health', { cache: 'no-store' });
+            if (res.ok) {
+              const health = await res.json();
+              if (health && health.ok) {
+                this.useServer = true;
+                this.storageMode = 'server';
+              }
+            }
+          } catch (_err) {
+            this.useServer = false;
+          }
+        }
+        await this.refresh();
+        return this.db;
+      };
+      this._initPromise = runInit();
+      return await this._initPromise;
     }
 
     _readLocal() {
@@ -1283,6 +1293,7 @@
     // =========================================================
 
     async registerStudent(input) {
+      if (this._initPromise) await this._initPromise;
       const email = String(input.email || '').trim().toLowerCase();
       const studentId = String(input.studentId || '').trim();
       const fullName = String(input.fullName || '').trim();
@@ -1406,6 +1417,7 @@
     }
 
     async loginStudent(identifier, password) {
+      if (this._initPromise) await this._initPromise;
       const idOrEmail = String(identifier || '').trim().toLowerCase();
       const passwordHash = sha256(String(password || ''));
       if (!idOrEmail || !password) {
@@ -1442,6 +1454,7 @@
     }
 
     async updateStudentProfile(studentInternalId, updates) {
+      if (this._initPromise) await this._initPromise;
       const fullName = String(updates.fullName || '').trim();
       const phone = normalizePhoneNumber(updates.phone);
       const faculty = String(updates.faculty || '').trim();
@@ -1510,6 +1523,7 @@
     }
 
     async joinActivity(studentInternalId, activityId, applicantInfo) {
+      if (this._initPromise) await this._initPromise;
       const info = applicantInfo || {};
       const appPhone = normalizePhoneNumber(info.applicantPhone !== undefined ? info.applicantPhone : info.phone);
       const appStuId = String(info.applicantStudentId || '').trim();
@@ -1672,6 +1686,7 @@
     }
 
     async cancelActivityRegistration(studentInternalId, recordId) {
+      if (this._initPromise) await this._initPromise;
       if (this.useSupabase) {
         const db = await this._supaFetchDb();
         const target = db.records.find(
@@ -1719,6 +1734,9 @@
     // =========================================================
 
     async loginAdmin(password) {
+      if (this._initPromise) {
+        await this._initPromise;
+      }
       const passwordHash = sha256(String(password || ''));
       if (!password) {
         throw new Error('กรุณากรอกรหัสผ่านผู้ดูแลระบบ');

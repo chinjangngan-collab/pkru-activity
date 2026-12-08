@@ -139,6 +139,8 @@
     }
     els.authErrorBox.textContent = msg;
     els.authErrorBox.classList.remove('hidden');
+    els.authErrorBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    U.showToast(msg, 'error');
   }
 
   function switchAuthMode(mode) {
@@ -457,6 +459,7 @@
     }
     els.joinModalError.textContent = msg;
     els.joinModalError.classList.remove('hidden');
+    els.joinModalError.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   function openJoinActivityModal(activityId) {
@@ -485,9 +488,15 @@
     els.joinFullname.value = student.fullName || '';
     els.joinPhone.value = student.phone || '';
     els.joinEmail.value = student.email || '';
-    els.joinFaculty.value = student.faculty || CFG.FACULTIES[0];
+    const targetFaculty = student.faculty || CFG.FACULTIES[0];
+    els.joinFaculty.value = [...els.joinFaculty.options].some((o) => o.value === targetFaculty)
+      ? targetFaculty
+      : CFG.FACULTIES[0];
     els.joinMajor.value = student.major || '';
-    els.joinYear.value = student.year || '1';
+    const targetYear = String(student.year || '1');
+    els.joinYear.value = [...els.joinYear.options].some((o) => o.value === targetYear)
+      ? targetYear
+      : '1';
     els.joinNote.value = '';
     els.joinModal.classList.remove('hidden');
     if (!els.joinPhone.value) {
@@ -668,6 +677,8 @@
         return;
       }
 
+      const regSubmitBtn = document.getElementById('reg-submit-btn');
+      if (regSubmitBtn) regSubmitBtn.disabled = true;
       try {
         const student = await store.registerStudent({
           avatar: regAvatarDataUrl,
@@ -695,6 +706,8 @@
         renderStudentView();
       } catch (err) {
         showAuthError(err.message);
+      } finally {
+        if (regSubmitBtn) regSubmitBtn.disabled = false;
       }
     });
 
