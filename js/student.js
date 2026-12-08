@@ -124,6 +124,13 @@
     els.editFaculty.innerHTML = facultyHtml;
     els.joinFaculty.innerHTML = facultyHtml;
 
+    const yearHtml = ['1', '2', '3', '4']
+      .map((y) => `<option value="${y}">ชั้นปีที่ ${y}</option>`)
+      .join('');
+    els.regYear.innerHTML = yearHtml;
+    els.editYear.innerHTML = yearHtml;
+    els.joinYear.innerHTML = yearHtml;
+
     const categoryHtml =
       '<option value="all">ทุกหมวดหมู่</option>' +
       CFG.ACTIVITY_CATEGORIES.map(
