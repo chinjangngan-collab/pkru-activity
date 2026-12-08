@@ -165,13 +165,6 @@
     btnExportJson: document.getElementById('btn-export-json'),
     btnImportJson: document.getElementById('btn-import-json'),
     importJsonInput: document.getElementById('import-json-input'),
-    supabaseStatusBox: document.getElementById('supabase-status-box'),
-    supabaseErrorBox: document.getElementById('supabase-error-box'),
-    supabaseConfigForm: document.getElementById('supabase-config-form'),
-    supaUrlInput: document.getElementById('supa-url'),
-    supaAnonKeyInput: document.getElementById('supa-anon-key'),
-    btnSyncLocalSupa: document.getElementById('btn-sync-local-supa'),
-    btnClearSupaOverride: document.getElementById('btn-clear-supa-override'),
     resetSemesterStatusBox: document.getElementById('reset-semester-status-box'),
     resetSemesterError: document.getElementById('reset-semester-error'),
     resetSemesterForm: document.getElementById('reset-semester-form'),
@@ -922,42 +915,6 @@
         <div><strong>สถานะภาคเรียนนี้:</strong> นักศึกษา ${students.length} คน • ชั่วโมงสะสมรวม <strong>${U.formatHours(totalCurrentHours)} ชั่วโมง</strong> • รายการจบงานภาคเรียนนี้ ${activeApprovedCount} รายการ</div>
       </div>
     `;
-
-    const supa = store.getSupabaseStatus();
-    if (supa.url && !els.supaUrlInput.value) els.supaUrlInput.value = supa.url;
-    if (supa.anonKey && !els.supaAnonKeyInput.value) els.supaAnonKeyInput.value = supa.anonKey;
-
-    if (supa.active) {
-      const sourceNote = supa.source === 'config'
-        ? 'ตั้งค่าผ่านไฟล์ <code>js/config.js</code> (พร้อมใช้งานทุกเครื่อง/นักศึกษาทุกคน)'
-        : 'เชื่อมต่อผ่านเบราว์เซอร์นี้ (แนะนำให้นำ URL และ Anon Key ไปใส่ใน <code>js/config.js</code> ด้วยเพื่อให้นักศึกษาทุกคนใช้ฐานข้อมูลเดียวกัน)';
-      els.supabaseStatusBox.innerHTML = `
-        <div style="display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem;">
-          <div><span class="badge badge-success">✓ เชื่อมต่อ Supabase สำเร็จ</span> <strong>${U.escapeHtml(supa.url)}</strong></div>
-          <div>${sourceNote}</div>
-        </div>
-      `;
-      els.supabaseErrorBox.classList.add('hidden');
-      els.supabaseErrorBox.textContent = '';
-      els.btnSyncLocalSupa.classList.remove('hidden');
-    } else {
-      const fallbackLabel = store.useServer ? 'เซิร์ฟเวอร์ (data/db.json)' : 'เบราว์เซอร์ (localStorage)';
-      els.supabaseStatusBox.innerHTML = `
-        <div style="display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem;">
-          <div><span class="badge badge-slate">ยังไม่ได้เชื่อมต่อ Supabase</span> กำลังใช้โหมดสำรอง: <strong>${fallbackLabel}</strong></div>
-          <div>นำไฟล์ <code>supabase-setup.sql</code> ไปกด Run ใน Supabase SQL Editor แล้วใส่ค่า URL / Anon Key ด้านล่างหรือใน <code>js/config.js</code></div>
-        </div>
-      `;
-      if (supa.error) {
-        els.supabaseErrorBox.textContent = supa.error;
-        els.supabaseErrorBox.classList.remove('hidden');
-      } else {
-        els.supabaseErrorBox.classList.add('hidden');
-        els.supabaseErrorBox.textContent = '';
-      }
-      els.btnSyncLocalSupa.classList.add('hidden');
-    }
-    els.btnClearSupaOverride.classList.toggle('hidden', supa.source !== 'override');
   }
 
   // =========================================================
@@ -1986,38 +1943,6 @@
         }
       };
       reader.readAsText(file);
-    });
-
-    // ตั้งค่าและทดสอบการเชื่อมต่อฐานข้อมูล Supabase
-    els.supabaseConfigForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      try {
-        await store.connectSupabaseOverride(els.supaUrlInput.value, els.supaAnonKeyInput.value);
-        renderAll();
-        U.showToast('เชื่อมต่อฐานข้อมูล Supabase สำเร็จแล้ว', 'success');
-      } catch (err) {
-        renderSettingsSection();
-        U.showToast(err.message, 'error');
-      }
-    });
-
-    els.btnSyncLocalSupa.addEventListener('click', async () => {
-      if (!confirm('ต้องการนำข้อมูลที่มีอยู่ในเบราว์เซอร์ (localStorage) เขียนขึ้นไปเก็บใน Supabase หรือไม่? (ข้อมูลปัจจุบันใน Supabase จะถูกแทนที่)')) return;
-      try {
-        const res = await store.pushLocalBackupToSupabase();
-        renderAll();
-        U.showToast(`ซิงก์ขึ้น Supabase เรียบร้อย (นักศึกษา ${res.students} คน, กิจกรรม ${res.activities} งาน, ประวัติ ${res.records} รายการ)`, 'success');
-      } catch (err) {
-        U.showToast(err.message, 'error');
-      }
-    });
-
-    els.btnClearSupaOverride.addEventListener('click', async () => {
-      await store.clearSupabaseOverride();
-      els.supaUrlInput.value = '';
-      els.supaAnonKeyInput.value = '';
-      renderAll();
-      U.showToast('ยกเลิกการเชื่อมต่อ Supabase เฉพาะหน้าเว็บแล้ว', 'info');
     });
 
     // ล้างชั่วโมง/เทอม: ใส่รหัสผ่าน -> เปิด Modal ถามซ้ำก่อนยืนยัน
