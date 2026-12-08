@@ -462,6 +462,9 @@
     els.editFaculty.value = student.faculty;
     els.editMajor.value = student.major;
     els.editYear.value = student.year || '1';
+    if (![...els.editYear.options].some((o) => o.value === els.editYear.value)) {
+      els.editYear.value = student.year === '5' ? '4' : '1';
+    }
     els.editPhone.value = student.phone || '';
     els.profileModal.classList.remove('hidden');
   }
