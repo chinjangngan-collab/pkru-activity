@@ -614,6 +614,14 @@ begin
   order by s.id
   for update;
 
+  perform 1
+  from public.activities a
+  where a.id in (
+    select distinct r.activity_id from public.records r where r.id = any(p_record_ids) and r.activity_id is not null
+  )
+  order by a.id
+  for update;
+
   if p_status = 'registered' then
     select count(*)::integer into v_skipped
     from public.records r
@@ -798,6 +806,59 @@ grant execute on function
   public.pkru_approve_or_complete_activity(text, text),
   public.pkru_reset_semester(text, text, text, text)
 to anon, authenticated;
+
+-- 8) ตั้งค่า Supabase Storage Bucket (avatars) เพื่อเก็บรูปโปรไฟล์นอกตารางหลัก ลดภาระฐานข้อมูล
+do $$
+begin
+  if to_regclass('storage.buckets') is not null then
+    insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+    values ('avatars', 'avatars', true, 102400, array['image/webp', 'image/jpeg', 'image/png', 'image/gif'])
+    on conflict (id) do update
+    set public = true,
+        file_size_limit = 102400,
+        allowed_mime_types = excluded.allowed_mime_types;
+  end if;
+
+  if to_regclass('storage.objects') is not null then
+    execute 'drop policy if exists "pkru_avatars_public_read" on storage.objects';
+    execute 'create policy "pkru_avatars_public_read" on storage.objects for select to anon, authenticated using (bucket_id = ''avatars'')';
+    execute 'drop policy if exists "pkru_avatars_public_insert" on storage.objects';
+    execute 'create policy "pkru_avatars_public_insert" on storage.objects for insert to anon, authenticated with check (bucket_id = ''avatars'')';
+    execute 'drop policy if exists "pkru_avatars_public_update" on storage.objects';
+    execute 'create policy "pkru_avatars_public_update" on storage.objects for update to anon, authenticated using (bucket_id = ''avatars'') with check (bucket_id = ''avatars'')';
+  end if;
+exception
+  when insufficient_privilege or undefined_table then
+    raise notice 'Skipping storage bucket/policy setup (insufficient privilege or storage schema unavailable).';
+end $$;
+
+-- 9) Trigger คุมขนาดและรูปแบบรูปโปรไฟล์ระดับฐานข้อมูลตอนลงทะเบียน/อัปเดต
+create or replace function public.pkru_trg_guard_student_avatar()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if tg_op = 'INSERT' or new.avatar is distinct from old.avatar then
+    if coalesce(btrim(new.avatar), '') = '' then
+      raise exception 'กรุณาอัปโหลดรูปโปรไฟล์ก่อนลงทะเบียน';
+    end if;
+    if new.avatar !~* '^(data:image/(webp|jpeg|jpg|png|gif|svg\+xml)|https://[a-z0-9.-]+/storage/v1/object/public/avatars/)' then
+      raise exception 'รูปแบบรูปโปรไฟล์ไม่ถูกต้อง';
+    end if;
+    if char_length(new.avatar) > 65000 then
+      raise exception 'ไฟล์รูปโปรไฟล์มีขนาดใหญ่เกินกำหนด กรุณาอัปโหลดใหม่ผ่านหน้าเว็บเพื่อบีบอัดอัตโนมัติ';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_pkru_students_avatar_guard on public.students;
+create trigger trg_pkru_students_avatar_guard
+  before insert or update of avatar on public.students
+  for each row execute function public.pkru_trg_guard_student_avatar();
 
 -- ปรับข้อมูลชั่วโมงและสถานะเปิด/ปิดรับสมัครที่มีอยู่ให้ตรงกันทันที
 do $$
