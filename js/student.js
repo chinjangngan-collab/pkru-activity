@@ -722,7 +722,12 @@
         });
 
         currentStudentId = student.id;
-        sessionStorage.setItem(CFG.STUDENT_SESSION_KEY, student.id);
+        store.setClientContext({ role: 'student', studentId: student.id });
+        try {
+          sessionStorage.setItem(CFG.STUDENT_SESSION_KEY, student.id);
+        } catch (_err) {
+          // ignore storage restrictions
+        }
         els.registerForm.reset();
         regAvatarDataUrl = '';
         els.regAvatarPreview.innerHTML = '<span>ยังไม่มี<br>รูปโปรไฟล์</span>';
@@ -744,10 +749,18 @@
     els.loginForm.addEventListener('submit', async (e) => {
       e.preventDefault();
       showAuthError('');
+      const loginSubmitBtn = els.loginForm.querySelector('button[type="submit"]');
+      if (loginSubmitBtn && loginSubmitBtn.disabled) return;
+      if (loginSubmitBtn) loginSubmitBtn.disabled = true;
       try {
         const student = await store.loginStudent(els.loginIdentifier.value, els.loginPassword.value);
         currentStudentId = student.id;
-        sessionStorage.setItem(CFG.STUDENT_SESSION_KEY, student.id);
+        store.setClientContext({ role: 'student', studentId: student.id });
+        try {
+          sessionStorage.setItem(CFG.STUDENT_SESSION_KEY, student.id);
+        } catch (_err) {
+          // ignore storage restrictions
+        }
         els.loginForm.reset();
         if (student.isBanned) {
           U.showToast(U.getStudentBanMessage(student), 'error');
@@ -757,12 +770,19 @@
         renderStudentView();
       } catch (err) {
         showAuthError(err.message);
+      } finally {
+        if (loginSubmitBtn) loginSubmitBtn.disabled = false;
       }
     });
 
     els.logoutBtn.addEventListener('click', () => {
       currentStudentId = null;
-      sessionStorage.removeItem(CFG.STUDENT_SESSION_KEY);
+      store.setClientContext({ role: 'student', studentId: null });
+      try {
+        sessionStorage.removeItem(CFG.STUDENT_SESSION_KEY);
+      } catch (_err) {
+        // ignore storage restrictions
+      }
       renderStudentView();
       U.showToast('ออกจากระบบเรียบร้อยแล้ว', 'info');
     });
@@ -803,15 +823,19 @@
 
       const cancelBtn = e.target.closest('[data-cancel-rec]');
       if (cancelBtn) {
+        if (cancelBtn.disabled) return;
         const student = getCurrentStudent();
         if (!student) return;
         if (!confirm('ต้องการยกเลิกการลงทะเบียนกิจกรรมนี้ใช่หรือไม่?')) return;
+        cancelBtn.disabled = true;
         try {
           await store.cancelActivityRegistration(student.id, cancelBtn.dataset.cancelRec);
           U.showToast('ยกเลิกการลงทะเบียนแล้ว', 'info');
           renderStudentView();
         } catch (err) {
           await handleStudentActionError(err);
+        } finally {
+          cancelBtn.disabled = false;
         }
       }
     });
@@ -840,6 +864,13 @@
       showJoinError('');
       const student = getCurrentStudent();
       if (!student) return;
+      const submitBtn = els.joinForm.querySelector('button[type="submit"]');
+      if (submitBtn && submitBtn.disabled) return;
+      const prevText = submitBtn ? submitBtn.textContent : '';
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'กำลังส่งใบสมัคร...';
+      }
       try {
         const joinedActId = els.joinActId.value;
         await store.joinActivity(student.id, joinedActId, {
@@ -863,6 +894,11 @@
       } catch (err) {
         showJoinError(err.message);
         await handleStudentActionError(err);
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = prevText || 'ยืนยันสมัครเข้าร่วมกิจกรรม';
+        }
       }
     });
 
@@ -888,6 +924,9 @@
       e.preventDefault();
       const student = getCurrentStudent();
       if (!student) return;
+      const submitBtn = els.editProfileForm.querySelector('button[type="submit"]');
+      if (submitBtn && submitBtn.disabled) return;
+      if (submitBtn) submitBtn.disabled = true;
       try {
         await store.updateStudentProfile(student.id, {
           avatar: editAvatarDataUrl,
@@ -902,6 +941,8 @@
         renderStudentView();
       } catch (err) {
         await handleStudentActionError(err);
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
       }
     });
   }
@@ -929,12 +970,20 @@
         }
       }
     });
+    let savedId = null;
+    try {
+      savedId = sessionStorage.getItem(CFG.STUDENT_SESSION_KEY);
+    } catch (_err) {
+      savedId = null;
+    }
+    store.setClientContext({ role: 'student', studentId: savedId || null });
     bindEvents();
     await store.init();
 
-    const savedId = sessionStorage.getItem(CFG.STUDENT_SESSION_KEY);
     if (savedId && store.db.students.some((s) => s.id === savedId)) {
       currentStudentId = savedId;
+    } else if (savedId) {
+      store.setClientContext({ role: 'student', studentId: null });
     }
     renderStudentView();
 

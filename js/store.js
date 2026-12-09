@@ -994,8 +994,38 @@
       this._supaClient = null;
       this._supaClientKey = '';
       this._supaDebounceTimer = null;
+      this._reconnectTimer = null;
+      this._reconnectAttempt = 0;
+      this._resyncDeferredTimer = null;
+      this._lastSyncAt = 0;
+      this._activeMutations = 0;
+      this._mutationSeq = 0;
+      this._clientRole = 'public';
+      this._activeStudentId = null;
+      this._rpcSupported = true;
       this._broadcast = null;
       this._realtimeBound = false;
+    }
+
+    setClientContext(ctx) {
+      if (!ctx || typeof ctx !== 'object') return;
+      if (ctx.role === 'admin' || ctx.role === 'student' || ctx.role === 'public') {
+        this._clientRole = ctx.role;
+      }
+      if (Object.prototype.hasOwnProperty.call(ctx, 'studentId')) {
+        this._activeStudentId = ctx.studentId || null;
+      }
+    }
+
+    async _runMutation(fn) {
+      this._activeMutations += 1;
+      this._mutationSeq += 1;
+      try {
+        return await fn();
+      } finally {
+        this._activeMutations = Math.max(0, this._activeMutations - 1);
+        this._mutationSeq += 1;
+      }
     }
 
     getSupabaseStatus() {
@@ -1077,19 +1107,33 @@
           return false;
         }
       }
+      if (this._activeMutations > 0) {
+        if (!this._resyncDeferredTimer) {
+          this._resyncDeferredTimer = setTimeout(() => {
+            this._resyncDeferredTimer = null;
+            this.syncIfChanged(source || 'deferred');
+          }, 300);
+        }
+        return false;
+      }
       if (this._syncPromise) {
         return await this._syncPromise;
       }
       this._syncPromise = (async () => {
+        const seqAtStart = this._mutationSeq;
         const prevSig = this._lastSig || computeDbSignature(this.db);
         this._isPollingSync = true;
         try {
-          await this.refresh();
+          await this.refresh({ readOnlySync: true, expectedMutationSeq: seqAtStart });
         } catch (_err) {
           return false;
         } finally {
           this._isPollingSync = false;
         }
+        if (this._mutationSeq !== seqAtStart || this._activeMutations > 0) {
+          return false;
+        }
+        this._lastSyncAt = Date.now();
         const nextSig = computeDbSignature(this.db);
         this._lastSig = nextSig;
         if (nextSig !== prevSig) {
@@ -1130,12 +1174,19 @@
             }
           });
           global.addEventListener('focus', () => {
-            this.syncIfChanged('focus');
+            if (Date.now() - this._lastSyncAt > 900) {
+              this.syncIfChanged('focus');
+            }
+          });
+          global.addEventListener('online', () => {
+            this._reconnectAttempt = 0;
+            this._restartRealtime();
+            this.syncIfChanged('online');
           });
         }
         if (typeof document !== 'undefined' && document.addEventListener) {
           document.addEventListener('visibilitychange', () => {
-            if (!document.hidden) {
+            if (!document.hidden && Date.now() - this._lastSyncAt > 900) {
               this.syncIfChanged('visibility');
             }
           });
@@ -1151,15 +1202,36 @@
       }
     }
 
-    _schedulePollTimer(intervalMs) {
+    _clearReconnectTimer() {
+      if (this._reconnectTimer) {
+        clearTimeout(this._reconnectTimer);
+        this._reconnectTimer = null;
+      }
+    }
+
+    _schedulePollTimer(baseIntervalMs) {
       this._clearPollTimer();
+      const jitter = Math.floor(Math.random() * 1400);
       this._pollTimer = setInterval(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
         this.syncIfChanged('poll');
-      }, intervalMs);
+      }, baseIntervalMs + jitter);
+    }
+
+    _scheduleRealtimeReconnect() {
+      if (!this.useSupabase || !this._listeners.size || this._reconnectTimer) return;
+      const delayMs = Math.min(30000, 6000 * Math.pow(2, this._reconnectAttempt));
+      this._reconnectAttempt = Math.min(this._reconnectAttempt + 1, 3);
+      this._reconnectTimer = setTimeout(() => {
+        this._reconnectTimer = null;
+        if (this.useSupabase && this._listeners.size && this.realtimeStatus !== 'subscribed') {
+          this._startSupabaseRealtime();
+        }
+      }, delayMs);
     }
 
     _teardownSupabaseChannel() {
+      this._clearReconnectTimer();
       if (this._supaDebounceTimer) {
         clearTimeout(this._supaDebounceTimer);
         this._supaDebounceTimer = null;
@@ -1174,6 +1246,10 @@
 
     stopRealtime() {
       this._clearPollTimer();
+      if (this._resyncDeferredTimer) {
+        clearTimeout(this._resyncDeferredTimer);
+        this._resyncDeferredTimer = null;
+      }
       this._teardownSupabaseChannel();
       this._setRealtimeStatus('idle');
     }
@@ -1189,7 +1265,7 @@
         this._startSupabaseRealtime();
       } else if (this.useServer) {
         this._setRealtimeStatus('polling');
-        this._schedulePollTimer(4000);
+        this._schedulePollTimer(3500);
       } else {
         this._setRealtimeStatus('local');
         this._schedulePollTimer(5000);
@@ -1228,10 +1304,13 @@
       this._teardownSupabaseChannel();
       const scheduleRealtimeRefresh = () => {
         if (this._supaDebounceTimer) clearTimeout(this._supaDebounceTimer);
+        const jitterMs = this._clientRole === 'admin'
+          ? 120
+          : 180 + Math.floor(Math.random() * 450);
         this._supaDebounceTimer = setTimeout(() => {
           this._supaDebounceTimer = null;
           this.syncIfChanged('supabase-realtime');
-        }, 180);
+        }, jitterMs);
       };
 
       try {
@@ -1246,15 +1325,19 @@
         channel.subscribe((status) => {
           if (this._supaChannel !== channel || !this.useSupabase) return;
           if (status === 'SUBSCRIBED') {
+            this._reconnectAttempt = 0;
+            this._clearReconnectTimer();
             this._setRealtimeStatus('subscribed');
             this._schedulePollTimer(15000);
           } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
             this._setRealtimeStatus('polling');
             this._schedulePollTimer(4000);
+            this._scheduleRealtimeReconnect();
           }
         });
       } catch (_err) {
         this._setRealtimeStatus('polling');
+        this._scheduleRealtimeReconnect();
       }
     }
 
@@ -1314,42 +1397,86 @@
       if (!res.ok) {
         const rawMsg = (data && (data.message || data.error || data.hint)) || text || `HTTP ${res.status}`;
         const code = (data && data.code) || '';
+        const makeErr = (msg) => {
+          const e = new Error(msg);
+          e.status = res.status;
+          e.code = code;
+          e.rawMessage = rawMsg;
+          return e;
+        };
         if (code === '23505') {
-          throw new Error('ข้อมูลซ้ำในฐานข้อมูล Supabase (อีเมลหรือรหัสนักศึกษาซ้ำ)');
+          throw makeErr('ข้อมูลซ้ำในฐานข้อมูล Supabase (อีเมล รหัสนักศึกษา หรือรายการสมัครซ้ำ)');
+        }
+        if (code === 'PGRST202' || (res.status === 404 && String(path).startsWith('rpc/')) || /Could not find the function/i.test(rawMsg)) {
+          const rpcErr = makeErr(rawMsg);
+          rpcErr.rpcMissing = true;
+          throw rpcErr;
         }
         if (res.status === 404 || code === 'PGRST205' || code === '42P01' || /does not exist|schema cache/i.test(rawMsg)) {
-          throw new Error('ยังไม่ได้สร้างตารางใน Supabase กรุณานำไฟล์ supabase-setup.sql ไปรันใน SQL Editor ก่อน');
+          throw makeErr('ยังไม่ได้สร้างตารางใน Supabase กรุณานำไฟล์ supabase-setup.sql ไปรันใน SQL Editor ก่อน');
         }
         if (res.status === 401 || res.status === 403) {
-          throw new Error('Supabase Anon Key ไม่ถูกต้อง หรือ Policy RLS ยังไม่เปิดสิทธิ์ใช้งาน');
+          throw makeErr('Supabase Anon Key ไม่ถูกต้อง หรือ Policy RLS ยังไม่เปิดสิทธิ์ใช้งาน');
         }
-        throw new Error(`ข้อผิดพลาดจาก Supabase: ${rawMsg}`);
+        throw makeErr(`ข้อผิดพลาดจาก Supabase: ${rawMsg}`);
       }
       return data;
     }
 
-    async _supaFetchDb() {
-      const [settingsRows, studentRows, activityRows, recordRows] = await Promise.all([
+    async _supaRpc(fnName, params) {
+      if (!this._rpcSupported) {
+        const skipped = new Error('RPC fallback active');
+        skipped.rpcMissing = true;
+        throw skipped;
+      }
+      try {
+        return await this._supaReq(`rpc/${fnName}`, {
+          method: 'POST',
+          body: params || {}
+        });
+      } catch (err) {
+        if (err && err.rpcMissing) {
+          this._rpcSupported = false;
+        }
+        throw err;
+      }
+    }
+
+    async _supaFetchDb(options) {
+      const readOnlySync = Boolean(options && options.readOnlySync);
+      const useLightStudentCols = Boolean(readOnlySync && this._clientRole === 'student' && this._activeStudentId);
+      const stuQuery = useLightStudentCols
+        ? 'students?select=id,student_id,full_name,email,phone,faculty,major,year,hours,manual_hours_offset,is_banned,ban_reason,banned_at,ban_days,ban_minutes,ban_until,created_at&order=created_at.desc'
+        : 'students?select=*&order=created_at.desc';
+
+      const reqs = [
         this._supaReq('app_settings?id=eq.main&select=*'),
-        this._supaReq('students?select=*&order=created_at.desc'),
+        this._supaReq(stuQuery),
         this._supaReq('activities?select=*&order=date.asc'),
         this._supaReq('records?select=*&order=created_at.desc')
-      ]);
+      ];
+      if (useLightStudentCols) {
+        reqs.push(this._supaReq(`students?id=eq.${encodeURIComponent(this._activeStudentId)}&select=id,avatar`));
+      }
+
+      const [settingsRows, studentRows, activityRows, recordRows, ownAvatarRows] = await Promise.all(reqs);
 
       const seed = createSeedDatabase();
       let settings;
       let needsPwHashHeal = false;
       if (!Array.isArray(settingsRows) || !settingsRows.length) {
         settings = seed.settings;
-        try {
-          await this._supaReq('app_settings?on_conflict=id', {
-            method: 'POST',
-            prefer: 'resolution=merge-duplicates,return=representation',
-            body: mapSettingsToRow(settings)
-          });
-        } catch (seedErr) {
-          if (global.console && global.console.warn) {
-            global.console.warn('Supabase app_settings seed warning:', seedErr && seedErr.message ? seedErr.message : seedErr);
+        if (!readOnlySync && this._clientRole === 'admin') {
+          try {
+            await this._supaReq('app_settings?on_conflict=id', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates,return=representation',
+              body: mapSettingsToRow(settings)
+            });
+          } catch (seedErr) {
+            if (global.console && global.console.warn) {
+              global.console.warn('Supabase app_settings seed warning:', seedErr && seedErr.message ? seedErr.message : seedErr);
+            }
           }
         }
       } else {
@@ -1359,21 +1486,39 @@
         }
       }
 
-      const students = (Array.isArray(studentRows) ? studentRows : []).map(mapRowToStudent);
+      const prevStudentsMap = new Map(
+        (this.db && Array.isArray(this.db.students) ? this.db.students : []).map((s) => [s.id, s])
+      );
+      const ownAvatarRow = Array.isArray(ownAvatarRows)
+        ? ownAvatarRows.find((r) => r && r.id === this._activeStudentId)
+        : null;
+
+      const students = (Array.isArray(studentRows) ? studentRows : []).map((row) => {
+        const mapped = mapRowToStudent(row);
+        if (useLightStudentCols) {
+          const prev = prevStudentsMap.get(mapped.id);
+          if (mapped.id === this._activeStudentId && ownAvatarRow && ownAvatarRow.avatar) {
+            mapped.avatar = ownAvatarRow.avatar;
+          } else if (!mapped.avatar && prev && prev.avatar) {
+            mapped.avatar = prev.avatar;
+          }
+          if (!mapped.passwordHash && prev && prev.passwordHash) {
+            mapped.passwordHash = prev.passwordHash;
+          }
+        }
+        return mapped;
+      });
       const activities = (Array.isArray(activityRows) ? activityRows : []).map(mapRowToActivity);
       const records = (Array.isArray(recordRows) ? recordRows : []).map(mapRowToRecord);
 
       const db = { settings, students, activities, records };
-      const unbannedIds = syncExpiredBansInDb(db);
-      const prevActSnapshot = new Map(activities.map((a) => [a.id, `${a.status}:${Boolean(a.autoClosedFull)}:${a.termLabel}`]));
-      const prevStuHours = new Map(students.map((s) => [s.id, `${s.hours}:${s.manualHoursOffset}`]));
-
+      syncExpiredBansInDb(db);
       const semDirty = syncSemesterMetadata(db);
       syncActivityCapacityStatuses(db);
       syncStudentCollectedHours(db);
 
-      const patches = [];
-      if (semDirty || needsPwHashHeal) {
+      // ป้องกันการยิง PATCH แข่งกันจากหลายร้อยเบราว์เซอร์ขณะอ่านข้อมูล (ปล่อยให้ Trigger/Admin RPC จัดการบนฐานข้อมูลโดยตรง)
+      if (!readOnlySync && this._clientRole === 'admin' && (semDirty || needsPwHashHeal)) {
         const patchBody = {
           updated_at: new Date().toISOString()
         };
@@ -1385,75 +1530,19 @@
         if (needsPwHashHeal) {
           patchBody.admin_password_hash = db.settings.adminPasswordHash;
         }
-        patches.push(
-          this._supaReq('app_settings?id=eq.main', {
-            method: 'PATCH',
-            body: patchBody
-          })
-        );
-      }
-      unbannedIds.forEach((stuId) => {
-        const s = db.students.find((x) => x.id === stuId);
-        if (s) {
-          patches.push(
-            this._supaReq(`students?id=eq.${encodeURIComponent(stuId)}`, {
-              method: 'PATCH',
-              body: {
-                is_banned: false,
-                ban_reason: '',
-                banned_at: '',
-                ban_days: 0,
-                ban_minutes: 0,
-                ban_until: ''
-              }
-            })
-          );
-        }
-      });
-      db.activities.forEach((a) => {
-        const sig = `${a.status}:${Boolean(a.autoClosedFull)}:${a.termLabel}`;
-        if (prevActSnapshot.get(a.id) !== sig) {
-          patches.push(
-            this._supaReq(`activities?id=eq.${encodeURIComponent(a.id)}`, {
-              method: 'PATCH',
-              body: {
-                status: a.status,
-                auto_closed_full: Boolean(a.autoClosedFull),
-                semester_term: a.semesterTerm,
-                academic_year: a.academicYear,
-                term_label: a.termLabel
-              }
-            })
-          );
-        }
-      });
-      db.students.forEach((s) => {
-        const sig = `${s.hours}:${s.manualHoursOffset}`;
-        if (prevStuHours.get(s.id) !== sig) {
-          patches.push(
-            this._supaReq(`students?id=eq.${encodeURIComponent(s.id)}`, {
-              method: 'PATCH',
-              body: {
-                hours: roundHours(s.hours || 0),
-                manual_hours_offset: roundHours(s.manualHoursOffset || 0)
-              }
-            })
-          );
-        }
-      });
-      if (patches.length) {
-        await Promise.all(
-          patches.map((p) =>
-            Promise.resolve(p).catch((patchErr) => {
-              if (global.console && global.console.warn) {
-                global.console.warn('Supabase background sync warning:', patchErr && patchErr.message ? patchErr.message : patchErr);
-              }
-              return null;
-            })
-          )
-        );
+        await this._supaReq('app_settings?id=eq.main', {
+          method: 'PATCH',
+          body: patchBody
+        }).catch(() => null);
       }
 
+      if (
+        options &&
+        options.expectedMutationSeq !== undefined &&
+        (this._mutationSeq !== options.expectedMutationSeq || this._activeMutations > 0)
+      ) {
+        return this.db;
+      }
       this.db = db;
       this._notifyDataUpdated(db);
       return db;
@@ -1682,14 +1771,22 @@
       this._notifyDataUpdated(data);
     }
 
-    async refresh() {
+    async refresh(options) {
       if (this.useSupabase) {
-        return await this._supaFetchDb();
+        return await this._supaFetchDb(options);
       }
       if (this.useServer) {
         const res = await fetch('/api/data', { cache: 'no-store' });
         if (!res.ok) throw new Error('ไม่สามารถโหลดข้อมูลจากเซิร์ฟเวอร์ได้');
-        this.db = await res.json();
+        const nextDb = await res.json();
+        if (
+          options &&
+          options.expectedMutationSeq !== undefined &&
+          (this._mutationSeq !== options.expectedMutationSeq || this._activeMutations > 0)
+        ) {
+          return this.db;
+        }
+        this.db = nextDb;
         this._notifyDataUpdated(this.db);
         return this.db;
       }
@@ -1770,13 +1867,85 @@
       const passwordHash = sha256(password);
 
       if (this.useSupabase) {
-        const db = await this._supaFetchDb();
+        return await this._runMutation(async () => {
+          const db = await this._supaFetchDb();
+          if (db.students.some((s) => s.email.toLowerCase() === email)) {
+            throw new Error('อีเมลมหาวิทยาลัยนี้ถูกลงทะเบียนในระบบแล้ว');
+          }
+          if (db.students.some((s) => s.studentId === studentId)) {
+            throw new Error('รหัสนักศึกษานี้ถูกลงทะเบียนในระบบแล้ว');
+          }
+          const student = {
+            id: generateId('stu'),
+            studentId,
+            fullName,
+            email,
+            phone,
+            faculty,
+            major,
+            year: year || '1',
+            hours: 0,
+            manualHoursOffset: 0,
+            avatar,
+            isBanned: false,
+            banReason: '',
+            bannedAt: '',
+            banDays: 0,
+            banMinutes: 0,
+            banUntil: '',
+            passwordHash,
+            createdAt: new Date().toISOString()
+          };
+          try {
+            await this._supaReq('students', {
+              method: 'POST',
+              prefer: 'return=representation',
+              body: mapStudentToRow(student)
+            });
+          } catch (postErr) {
+            if (postErr && postErr.code === '23505') {
+              const raw = String(postErr.rawMessage || '');
+              if (/student_id/i.test(raw)) {
+                throw new Error('รหัสนักศึกษานี้ถูกลงทะเบียนในระบบแล้ว');
+              }
+              if (/email/i.test(raw)) {
+                throw new Error('อีเมลมหาวิทยาลัยนี้ถูกลงทะเบียนในระบบแล้ว');
+              }
+              throw new Error('อีเมลหรือรหัสนักศึกษานี้ถูกลงทะเบียนในระบบแล้ว');
+            }
+            throw postErr;
+          }
+          await this._supaFetchDb();
+          return student;
+        });
+      }
+
+      if (this.useServer) {
+        return await this._runMutation(async () => {
+          const res = await this._api('POST', '/api/register', {
+            studentId,
+            fullName,
+            email,
+            phone,
+            faculty,
+            major,
+            year,
+            avatar,
+            passwordHash
+          });
+          return res.student;
+        });
+      }
+
+      return await this._runMutation(async () => {
+        const db = this._readLocal();
         if (db.students.some((s) => s.email.toLowerCase() === email)) {
           throw new Error('อีเมลมหาวิทยาลัยนี้ถูกลงทะเบียนในระบบแล้ว');
         }
         if (db.students.some((s) => s.studentId === studentId)) {
           throw new Error('รหัสนักศึกษานี้ถูกลงทะเบียนในระบบแล้ว');
         }
+
         const student = {
           id: generateId('stu'),
           studentId,
@@ -1798,62 +1967,10 @@
           passwordHash,
           createdAt: new Date().toISOString()
         };
-        await this._supaReq('students', {
-          method: 'POST',
-          prefer: 'return=representation',
-          body: mapStudentToRow(student)
-        });
-        await this._supaFetchDb();
+        db.students.push(student);
+        this._writeLocal(db);
         return student;
-      }
-
-      if (this.useServer) {
-        const res = await this._api('POST', '/api/register', {
-          studentId,
-          fullName,
-          email,
-          phone,
-          faculty,
-          major,
-          year,
-          avatar,
-          passwordHash
-        });
-        return res.student;
-      }
-
-      const db = this._readLocal();
-      if (db.students.some((s) => s.email.toLowerCase() === email)) {
-        throw new Error('อีเมลมหาวิทยาลัยนี้ถูกลงทะเบียนในระบบแล้ว');
-      }
-      if (db.students.some((s) => s.studentId === studentId)) {
-        throw new Error('รหัสนักศึกษานี้ถูกลงทะเบียนในระบบแล้ว');
-      }
-
-      const student = {
-        id: generateId('stu'),
-        studentId,
-        fullName,
-        email,
-        phone,
-        faculty,
-        major,
-        year: year || '1',
-        hours: 0,
-        manualHoursOffset: 0,
-        avatar,
-        isBanned: false,
-        banReason: '',
-        bannedAt: '',
-        banDays: 0,
-        banMinutes: 0,
-        banUntil: '',
-        passwordHash,
-        createdAt: new Date().toISOString()
-      };
-      db.students.push(student);
-      this._writeLocal(db);
-      return student;
+      });
     }
 
     async loginStudent(identifier, password) {
@@ -1912,54 +2029,56 @@
         throw new Error('ต้องมีรูปโปรไฟล์เสมอ ไม่สามารถลบรูปโปรไฟล์ออกได้');
       }
 
-      if (this.useSupabase) {
-        const rows = await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
-          method: 'PATCH',
-          prefer: 'return=representation',
-          body: {
-            full_name: fullName,
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const rows = await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
+            method: 'PATCH',
+            prefer: 'return=representation',
+            body: {
+              full_name: fullName,
+              phone,
+              faculty,
+              major,
+              year: year || '1',
+              avatar
+            }
+          });
+          if (!Array.isArray(rows) || !rows.length) {
+            throw new Error('ไม่พบข้อมูลนักศึกษา');
+          }
+          const updated = mapRowToStudent(rows[0]);
+          await this._supaFetchDb();
+          return updated;
+        }
+
+        if (this.useServer) {
+          const res = await this._api('PUT', '/api/student/profile', {
+            id: studentInternalId,
+            fullName,
             phone,
             faculty,
             major,
-            year: year || '1',
+            year,
             avatar
-          }
-        });
-        if (!Array.isArray(rows) || !rows.length) {
-          throw new Error('ไม่พบข้อมูลนักศึกษา');
+          });
+          return res.student;
         }
-        const updated = mapRowToStudent(rows[0]);
-        await this._supaFetchDb();
-        return updated;
-      }
 
-      if (this.useServer) {
-        const res = await this._api('PUT', '/api/student/profile', {
-          id: studentInternalId,
+        const db = this._readLocal();
+        const idx = db.students.findIndex((s) => s.id === studentInternalId);
+        if (idx === -1) throw new Error('ไม่พบข้อมูลนักศึกษา');
+        db.students[idx] = {
+          ...db.students[idx],
           fullName,
           phone,
           faculty,
           major,
-          year,
+          year: year || db.students[idx].year,
           avatar
-        });
-        return res.student;
-      }
-
-      const db = this._readLocal();
-      const idx = db.students.findIndex((s) => s.id === studentInternalId);
-      if (idx === -1) throw new Error('ไม่พบข้อมูลนักศึกษา');
-      db.students[idx] = {
-        ...db.students[idx],
-        fullName,
-        phone,
-        faculty,
-        major,
-        year: year || db.students[idx].year,
-        avatar
-      };
-      this._writeLocal(db);
-      return db.students[idx];
+        };
+        this._writeLocal(db);
+        return db.students[idx];
+      });
     }
 
     async joinActivity(studentInternalId, activityId, applicantInfo) {
@@ -1981,8 +2100,162 @@
         throw new Error('กรุณากรอกเบอร์โทรศัพท์ที่ถูกต้องก่อนสมัครกิจกรรม (ตัวเลข 9-10 หลัก ขึ้นต้นด้วย 0 เช่น 0812345678)');
       }
 
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const cachedStu = (this.db && Array.isArray(this.db.students) ? this.db.students : []).find((s) => s.id === studentInternalId);
+          const cachedAct = (this.db && Array.isArray(this.db.activities) ? this.db.activities : []).find((a) => a.id === activityId);
+          const curSettings = (this.db && this.db.settings) || {};
+          const semTerm = (cachedAct && cachedAct.semesterTerm) || curSettings.semesterTerm || inferSemesterFromDate(cachedAct && cachedAct.date).semesterTerm;
+          const acadYear = (cachedAct && cachedAct.academicYear) || curSettings.academicYear || inferSemesterFromDate(cachedAct && cachedAct.date).academicYear;
+          const termLabel = cachedAct ? getActivityTermLabel(cachedAct, curSettings) : formatSemesterLabel(semTerm, acadYear, '');
+          const recordId = generateId('rec');
+
+          try {
+            const rpcRes = await this._supaRpc('pkru_join_activity', {
+              p_record_id: recordId,
+              p_student_id: studentInternalId,
+              p_activity_id: activityId,
+              p_app_stu_id: appStuId,
+              p_app_name: appName,
+              p_app_phone: appPhone,
+              p_app_email: appEmail || (cachedStu ? cachedStu.email : ''),
+              p_app_faculty: appFaculty,
+              p_app_major: appMajor,
+              p_app_year: appYear || (cachedStu ? cachedStu.year : ''),
+              p_app_note: appNote,
+              p_sem_term: semTerm,
+              p_acad_year: acadYear,
+              p_term_label: termLabel
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              if (rpcRes.banned) {
+                const mappedStu = rpcRes.student ? mapRowToStudent(rpcRes.student) : cachedStu;
+                const err = new Error(getStudentBanMessage(mappedStu || { isBanned: true }));
+                err.banned = true;
+                throw err;
+              }
+              throw new Error(rpcRes.error || 'ไม่สามารถสมัครเข้าร่วมกิจกรรมได้');
+            }
+            if (rpcRes && rpcRes.ok) {
+              const createdRec = mapRowToRecord(rpcRes.record || {});
+              await this._supaFetchDb();
+              return createdRec;
+            }
+          } catch (rpcErr) {
+            if (!rpcErr || !rpcErr.rpcMissing) {
+              throw rpcErr;
+            }
+          }
+
+          // Fallback REST เมื่อฐานข้อมูลยังไม่ได้รัน RPC ใน supabase-setup.sql
+          const db = await this._supaFetchDb();
+          const stu = db.students.find((s) => s.id === studentInternalId);
+          if (!stu) throw new Error('ไม่พบข้อมูลนักศึกษา');
+          if (stu.isBanned) {
+            const err = new Error(getStudentBanMessage(stu));
+            err.banned = true;
+            throw err;
+          }
+          const activity = db.activities.find((a) => a.id === activityId);
+          if (!activity) throw new Error('ไม่พบกิจกรรมที่เลือก');
+          if (activity.status !== 'open') {
+            throw new Error(activity.autoClosedFull ? 'กิจกรรมนี้มีผู้สมัครครบจำนวนและปิดรับสมัครแล้ว' : 'กิจกรรมนี้ปิดรับสมัครแล้ว');
+          }
+          const existing = db.records.find(
+            (r) => r.studentId === studentInternalId && r.activityId === activityId && r.status !== 'rejected'
+          );
+          if (existing) throw new Error('คุณได้ลงทะเบียนเข้าร่วมกิจกรรมนี้แล้ว');
+          const currentCount = db.records.filter(
+            (r) => r.activityId === activityId && r.status !== 'rejected'
+          ).length;
+          if (activity.maxParticipants > 0 && currentCount >= activity.maxParticipants) {
+            throw new Error('กิจกรรมนี้มีผู้สมัครเต็มจำนวนแล้ว');
+          }
+
+          const record = {
+            id: recordId,
+            studentId: studentInternalId,
+            activityId: activity.id,
+            title: activity.title,
+            category: activity.category,
+            date: activity.date,
+            hours: roundHours(activity.hours),
+            status: 'pending',
+            note: 'สมัครเข้าร่วมกิจกรรมแล้ว รอแอดมินอนุมัติ',
+            applicantStudentId: appStuId,
+            applicantName: appName,
+            applicantPhone: appPhone,
+            applicantEmail: appEmail || stu.email,
+            applicantFaculty: appFaculty,
+            applicantMajor: appMajor,
+            applicantYear: appYear || stu.year,
+            applicantNote: appNote,
+            semesterTerm: activity.semesterTerm || (db.settings && db.settings.semesterTerm) || inferSemesterFromDate(activity.date).semesterTerm,
+            academicYear: activity.academicYear || (db.settings && db.settings.academicYear) || inferSemesterFromDate(activity.date).academicYear,
+            termLabel: getActivityTermLabel(activity, db.settings),
+            termArchived: false,
+            archivedAt: '',
+            archivedTermLabel: '',
+            updatedBy: 'student',
+            createdAt: new Date().toISOString()
+          };
+
+          try {
+            await this._supaReq('records', {
+              method: 'POST',
+              prefer: 'return=representation',
+              body: mapRecordToRow(record)
+            });
+          } catch (postErr) {
+            if (postErr && postErr.code === '23505') {
+              throw new Error('คุณได้ลงทะเบียนเข้าร่วมกิจกรรมนี้แล้ว');
+            }
+            throw postErr;
+          }
+
+          if (activity.maxParticipants > 0) {
+            const seatRows = await this._supaReq(
+              `records?activity_id=eq.${encodeURIComponent(activity.id)}&status=neq.rejected&select=id,created_at&order=created_at.asc,id.asc`
+            );
+            if (Array.isArray(seatRows)) {
+              const myIdx = seatRows.findIndex((r) => r && r.id === record.id);
+              if (myIdx !== -1 && myIdx >= activity.maxParticipants) {
+                await this._supaReq(`records?id=eq.${encodeURIComponent(record.id)}`, {
+                  method: 'DELETE'
+                }).catch(() => null);
+                await this._supaFetchDb();
+                throw new Error('กิจกรรมนี้มีผู้สมัครเต็มจำนวนแล้ว');
+              }
+            }
+          }
+
+          await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
+            method: 'PATCH',
+            body: { phone: appPhone }
+          });
+          db.records.unshift(record);
+          await this._supaSyncDerived(db, [activity.id], []);
+          await this._supaFetchDb();
+          return record;
+        }
+
+        if (this.useServer) {
+          const res = await this._api('POST', '/api/student/join', {
+            studentId: studentInternalId,
+            activityId,
+            applicantStudentId: appStuId,
+            applicantName: appName,
+            applicantPhone: appPhone,
+            applicantEmail: appEmail,
+            applicantFaculty: appFaculty,
+            applicantMajor: appMajor,
+            applicantYear: appYear,
+            applicantNote: appNote
+          });
+          return res.record;
+        }
+
+        const db = this._readLocal();
         const stu = db.students.find((s) => s.id === studentInternalId);
         if (!stu) throw new Error('ไม่พบข้อมูลนักศึกษา');
         if (stu.isBanned) {
@@ -1995,16 +2268,20 @@
         if (activity.status !== 'open') {
           throw new Error(activity.autoClosedFull ? 'กิจกรรมนี้มีผู้สมัครครบจำนวนและปิดรับสมัครแล้ว' : 'กิจกรรมนี้ปิดรับสมัครแล้ว');
         }
+
         const existing = db.records.find(
           (r) => r.studentId === studentInternalId && r.activityId === activityId && r.status !== 'rejected'
         );
         if (existing) throw new Error('คุณได้ลงทะเบียนเข้าร่วมกิจกรรมนี้แล้ว');
+
         const currentCount = db.records.filter(
           (r) => r.activityId === activityId && r.status !== 'rejected'
         ).length;
         if (activity.maxParticipants > 0 && currentCount >= activity.maxParticipants) {
           throw new Error('กิจกรรมนี้มีผู้สมัครเต็มจำนวนแล้ว');
         }
+
+        stu.phone = appPhone;
 
         const record = {
           id: generateId('rec'),
@@ -2027,146 +2304,78 @@
           semesterTerm: activity.semesterTerm || (db.settings && db.settings.semesterTerm) || inferSemesterFromDate(activity.date).semesterTerm,
           academicYear: activity.academicYear || (db.settings && db.settings.academicYear) || inferSemesterFromDate(activity.date).academicYear,
           termLabel: getActivityTermLabel(activity, db.settings),
-          termArchived: false,
-          archivedAt: '',
-          archivedTermLabel: '',
           updatedBy: 'student',
           createdAt: new Date().toISOString()
         };
-
-        await Promise.all([
-          this._supaReq('records', {
-            method: 'POST',
-            prefer: 'return=representation',
-            body: mapRecordToRow(record)
-          }),
-          this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
-            method: 'PATCH',
-            body: { phone: appPhone }
-          })
-        ]);
-        db.records.unshift(record);
-        await this._supaSyncDerived(db, [activity.id], []);
-        await this._supaFetchDb();
+        db.records.push(record);
+        syncActivityCapacityStatuses(db);
+        this._writeLocal(db);
         return record;
-      }
-
-      if (this.useServer) {
-        const res = await this._api('POST', '/api/student/join', {
-          studentId: studentInternalId,
-          activityId,
-          applicantStudentId: appStuId,
-          applicantName: appName,
-          applicantPhone: appPhone,
-          applicantEmail: appEmail,
-          applicantFaculty: appFaculty,
-          applicantMajor: appMajor,
-          applicantYear: appYear,
-          applicantNote: appNote
-        });
-        return res.record;
-      }
-
-      const db = this._readLocal();
-      const stu = db.students.find((s) => s.id === studentInternalId);
-      if (!stu) throw new Error('ไม่พบข้อมูลนักศึกษา');
-      if (stu.isBanned) {
-        const err = new Error(getStudentBanMessage(stu));
-        err.banned = true;
-        throw err;
-      }
-      const activity = db.activities.find((a) => a.id === activityId);
-      if (!activity) throw new Error('ไม่พบกิจกรรมที่เลือก');
-      if (activity.status !== 'open') {
-        throw new Error(activity.autoClosedFull ? 'กิจกรรมนี้มีผู้สมัครครบจำนวนและปิดรับสมัครแล้ว' : 'กิจกรรมนี้ปิดรับสมัครแล้ว');
-      }
-
-      const existing = db.records.find(
-        (r) => r.studentId === studentInternalId && r.activityId === activityId && r.status !== 'rejected'
-      );
-      if (existing) throw new Error('คุณได้ลงทะเบียนเข้าร่วมกิจกรรมนี้แล้ว');
-
-      const currentCount = db.records.filter(
-        (r) => r.activityId === activityId && r.status !== 'rejected'
-      ).length;
-      if (activity.maxParticipants > 0 && currentCount >= activity.maxParticipants) {
-        throw new Error('กิจกรรมนี้มีผู้สมัครเต็มจำนวนแล้ว');
-      }
-
-      stu.phone = appPhone;
-
-      const record = {
-        id: generateId('rec'),
-        studentId: studentInternalId,
-        activityId: activity.id,
-        title: activity.title,
-        category: activity.category,
-        date: activity.date,
-        hours: roundHours(activity.hours),
-        status: 'pending',
-        note: 'สมัครเข้าร่วมกิจกรรมแล้ว รอแอดมินอนุมัติ',
-        applicantStudentId: appStuId,
-        applicantName: appName,
-        applicantPhone: appPhone,
-        applicantEmail: appEmail || stu.email,
-        applicantFaculty: appFaculty,
-        applicantMajor: appMajor,
-        applicantYear: appYear || stu.year,
-        applicantNote: appNote,
-        semesterTerm: activity.semesterTerm || (db.settings && db.settings.semesterTerm) || inferSemesterFromDate(activity.date).semesterTerm,
-        academicYear: activity.academicYear || (db.settings && db.settings.academicYear) || inferSemesterFromDate(activity.date).academicYear,
-        termLabel: getActivityTermLabel(activity, db.settings),
-        updatedBy: 'student',
-        createdAt: new Date().toISOString()
-      };
-      db.records.push(record);
-      syncActivityCapacityStatuses(db);
-      this._writeLocal(db);
-      return record;
+      });
     }
 
     async cancelActivityRegistration(studentInternalId, recordId) {
       if (this._initPromise) await this._initPromise;
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
-        const target = db.records.find(
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_cancel_registration', {
+              p_student_id: studentInternalId,
+              p_record_id: recordId
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่สามารถยกเลิกรายการได้');
+            }
+            if (rpcRes && rpcRes.ok) {
+              await this._supaFetchDb();
+              return true;
+            }
+          } catch (rpcErr) {
+            if (!rpcErr || !rpcErr.rpcMissing) {
+              throw rpcErr;
+            }
+          }
+
+          const db = await this._supaFetchDb();
+          const target = db.records.find(
+            (r) => r.id === recordId && r.studentId === studentInternalId
+          );
+          if (!target) throw new Error('ไม่พบรายการลงทะเบียน');
+          if (target.status !== 'pending') {
+            throw new Error('ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว');
+          }
+          await this._supaReq(`records?id=eq.${encodeURIComponent(recordId)}&student_id=eq.${encodeURIComponent(studentInternalId)}`, {
+            method: 'DELETE'
+          });
+          db.records = db.records.filter((r) => r.id !== recordId);
+          if (target.activityId) {
+            await this._supaSyncDerived(db, [target.activityId], []);
+          }
+          await this._supaFetchDb();
+          return true;
+        }
+
+        if (this.useServer) {
+          await this._api('POST', '/api/student/cancel', {
+            studentId: studentInternalId,
+            recordId
+          });
+          return true;
+        }
+
+        const db = this._readLocal();
+        const idx = db.records.findIndex(
           (r) => r.id === recordId && r.studentId === studentInternalId
         );
-        if (!target) throw new Error('ไม่พบรายการลงทะเบียน');
-        if (target.status !== 'pending') {
+        if (idx === -1) throw new Error('ไม่พบรายการลงทะเบียน');
+        if (db.records[idx].status !== 'pending') {
           throw new Error('ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว');
         }
-        await this._supaReq(`records?id=eq.${encodeURIComponent(recordId)}&student_id=eq.${encodeURIComponent(studentInternalId)}`, {
-          method: 'DELETE'
-        });
-        db.records = db.records.filter((r) => r.id !== recordId);
-        if (target.activityId) {
-          await this._supaSyncDerived(db, [target.activityId], []);
-        }
-        await this._supaFetchDb();
+        db.records.splice(idx, 1);
+        syncActivityCapacityStatuses(db);
+        this._writeLocal(db);
         return true;
-      }
-
-      if (this.useServer) {
-        await this._api('POST', '/api/student/cancel', {
-          studentId: studentInternalId,
-          recordId
-        });
-        return true;
-      }
-
-      const db = this._readLocal();
-      const idx = db.records.findIndex(
-        (r) => r.id === recordId && r.studentId === studentInternalId
-      );
-      if (idx === -1) throw new Error('ไม่พบรายการลงทะเบียน');
-      if (db.records[idx].status !== 'pending') {
-        throw new Error('ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว');
-      }
-      db.records.splice(idx, 1);
-      syncActivityCapacityStatuses(db);
-      this._writeLocal(db);
-      return true;
+      });
     }
 
     // =========================================================
@@ -2246,92 +2455,96 @@
         description: String(activityInput.description || '').trim()
       };
 
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
-        if (payload.id) {
-          const existingAct = db.activities.find((a) => a.id === payload.id);
-          if (!existingAct) throw new Error('ไม่พบกิจกรรมที่ต้องการแก้ไข');
-          const merged = { ...existingAct, ...payload, autoClosedFull: false };
-          const idx = db.activities.findIndex((a) => a.id === payload.id);
-          db.activities[idx] = merged;
-          syncActivityCapacityStatuses(db);
-          await this._supaReq(`activities?id=eq.${encodeURIComponent(payload.id)}`, {
-            method: 'PATCH',
-            body: mapActivityToRow(db.activities[idx])
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const db = await this._supaFetchDb();
+          if (payload.id) {
+            const existingAct = db.activities.find((a) => a.id === payload.id);
+            if (!existingAct) throw new Error('ไม่พบกิจกรรมที่ต้องการแก้ไข');
+            const merged = { ...existingAct, ...payload, autoClosedFull: false };
+            const idx = db.activities.findIndex((a) => a.id === payload.id);
+            db.activities[idx] = merged;
+            syncActivityCapacityStatuses(db);
+            await this._supaReq(`activities?id=eq.${encodeURIComponent(payload.id)}`, {
+              method: 'PATCH',
+              body: mapActivityToRow(db.activities[idx])
+            });
+            await this._supaFetchDb();
+            return db.activities[idx];
+          }
+          const created = {
+            ...payload,
+            autoClosedFull: false,
+            id: generateId('act'),
+            createdAt: new Date().toISOString()
+          };
+          await this._supaReq('activities', {
+            method: 'POST',
+            prefer: 'return=representation',
+            body: mapActivityToRow(created)
           });
           await this._supaFetchDb();
+          return created;
+        }
+
+        if (this.useServer) {
+          if (payload.id) {
+            const res = await this._api('PUT', `/api/admin/activities/${encodeURIComponent(payload.id)}`, payload);
+            return res.activity;
+          }
+          const res = await this._api('POST', '/api/admin/activities', payload);
+          return res.activity;
+        }
+
+        const db = this._readLocal();
+        if (payload.id) {
+          const idx = db.activities.findIndex((a) => a.id === payload.id);
+          if (idx === -1) throw new Error('ไม่พบกิจกรรมที่ต้องการแก้ไข');
+          db.activities[idx] = { ...db.activities[idx], ...payload, autoClosedFull: false };
+          syncActivityCapacityStatuses(db);
+          this._writeLocal(db);
           return db.activities[idx];
         }
+
         const created = {
           ...payload,
           autoClosedFull: false,
           id: generateId('act'),
           createdAt: new Date().toISOString()
         };
-        await this._supaReq('activities', {
-          method: 'POST',
-          prefer: 'return=representation',
-          body: mapActivityToRow(created)
-        });
-        await this._supaFetchDb();
-        return created;
-      }
-
-      if (this.useServer) {
-        if (payload.id) {
-          const res = await this._api('PUT', `/api/admin/activities/${encodeURIComponent(payload.id)}`, payload);
-          return res.activity;
-        }
-        const res = await this._api('POST', '/api/admin/activities', payload);
-        return res.activity;
-      }
-
-      const db = this._readLocal();
-      if (payload.id) {
-        const idx = db.activities.findIndex((a) => a.id === payload.id);
-        if (idx === -1) throw new Error('ไม่พบกิจกรรมที่ต้องการแก้ไข');
-        db.activities[idx] = { ...db.activities[idx], ...payload, autoClosedFull: false };
+        db.activities.unshift(created);
         syncActivityCapacityStatuses(db);
         this._writeLocal(db);
-        return db.activities[idx];
-      }
-
-      const created = {
-        ...payload,
-        autoClosedFull: false,
-        id: generateId('act'),
-        createdAt: new Date().toISOString()
-      };
-      db.activities.unshift(created);
-      syncActivityCapacityStatuses(db);
-      this._writeLocal(db);
-      return created;
+        return created;
+      });
     }
 
     async deleteActivity(activityId) {
-      if (this.useSupabase) {
-        await this._supaReq(`records?activity_id=eq.${encodeURIComponent(activityId)}`, {
-          method: 'PATCH',
-          body: { activity_id: null }
-        });
-        await this._supaReq(`activities?id=eq.${encodeURIComponent(activityId)}`, {
-          method: 'DELETE'
-        });
-        await this._supaFetchDb();
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          await this._supaReq(`records?activity_id=eq.${encodeURIComponent(activityId)}`, {
+            method: 'PATCH',
+            body: { activity_id: null }
+          });
+          await this._supaReq(`activities?id=eq.${encodeURIComponent(activityId)}`, {
+            method: 'DELETE'
+          });
+          await this._supaFetchDb();
+          return true;
+        }
+        if (this.useServer) {
+          await this._api('DELETE', `/api/admin/activities/${encodeURIComponent(activityId)}`);
+          return true;
+        }
+        const db = this._readLocal();
+        db.activities = db.activities.filter((a) => a.id !== activityId);
+        // คงประวัติชั่วโมงที่อนุมัติแล้วไว้โดยปลดลิงก์ activityId หรือให้ยังคงบันทึกชั่วโมงเดิมของนักศึกษาไว้
+        db.records = db.records.map((r) =>
+          r.activityId === activityId ? { ...r, activityId: null } : r
+        );
+        this._writeLocal(db);
         return true;
-      }
-      if (this.useServer) {
-        await this._api('DELETE', `/api/admin/activities/${encodeURIComponent(activityId)}`);
-        return true;
-      }
-      const db = this._readLocal();
-      db.activities = db.activities.filter((a) => a.id !== activityId);
-      // คงประวัติชั่วโมงที่อนุมัติแล้วไว้โดยปลดลิงก์ activityId หรือให้ยังคงบันทึกชั่วโมงเดิมของนักศึกษาไว้
-      db.records = db.records.map((r) =>
-        r.activityId === activityId ? { ...r, activityId: null } : r
-      );
-      this._writeLocal(db);
-      return true;
+      });
     }
 
     async saveRecord(recordInput) {
@@ -2369,114 +2582,125 @@
         updatedBy: 'admin'
       };
 
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
-        const actSet = new Set();
-        const stuSet = new Set([payload.studentId]);
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const db = await this._supaFetchDb();
+          const actSet = new Set();
+          const stuSet = new Set([payload.studentId]);
+          if (payload.id) {
+            const idx = db.records.findIndex((r) => r.id === payload.id);
+            if (idx === -1) throw new Error('ไม่พบรายการชั่วโมงที่ต้องการแก้ไข');
+            const oldRec = db.records[idx];
+            if (oldRec.activityId) actSet.add(oldRec.activityId);
+            if (oldRec.studentId) stuSet.add(oldRec.studentId);
+            if (payload.activityId) actSet.add(payload.activityId);
+            const nextRec = { ...oldRec, ...payload };
+            if (nextRec.termArchived) {
+              nextRec.archivedTermLabel = recTermLabel;
+            }
+            db.records[idx] = nextRec;
+            await this._supaReq(`records?id=eq.${encodeURIComponent(payload.id)}`, {
+              method: 'PATCH',
+              body: mapRecordToRow(nextRec)
+            });
+            await this._supaSyncDerived(db, [...actSet], [...stuSet]);
+            await this._supaFetchDb();
+            return nextRec;
+          }
+          const created = {
+            ...payload,
+            id: generateId('rec'),
+            termArchived: false,
+            archivedAt: '',
+            archivedTermLabel: '',
+            createdAt: new Date().toISOString()
+          };
+          if (created.activityId) actSet.add(created.activityId);
+          try {
+            await this._supaReq('records', {
+              method: 'POST',
+              prefer: 'return=representation',
+              body: mapRecordToRow(created)
+            });
+          } catch (postErr) {
+            if (postErr && postErr.code === '23505') {
+              throw new Error('นักศึกษารายนี้มีรายการในกิจกรรมดังกล่าวแล้ว');
+            }
+            throw postErr;
+          }
+          db.records.unshift(created);
+          await this._supaSyncDerived(db, [...actSet], [...stuSet]);
+          await this._supaFetchDb();
+          return created;
+        }
+
+        if (this.useServer) {
+          if (payload.id) {
+            const res = await this._api('PUT', `/api/admin/records/${encodeURIComponent(payload.id)}`, payload);
+            return res.record;
+          }
+          const res = await this._api('POST', '/api/admin/records', payload);
+          return res.record;
+        }
+
+        const db = this._readLocal();
         if (payload.id) {
           const idx = db.records.findIndex((r) => r.id === payload.id);
           if (idx === -1) throw new Error('ไม่พบรายการชั่วโมงที่ต้องการแก้ไข');
-          const oldRec = db.records[idx];
-          if (oldRec.activityId) actSet.add(oldRec.activityId);
-          if (oldRec.studentId) stuSet.add(oldRec.studentId);
-          if (payload.activityId) actSet.add(payload.activityId);
-          const nextRec = { ...oldRec, ...payload };
+          const nextRec = { ...db.records[idx], ...payload };
           if (nextRec.termArchived) {
             nextRec.archivedTermLabel = recTermLabel;
           }
           db.records[idx] = nextRec;
-          await this._supaReq(`records?id=eq.${encodeURIComponent(payload.id)}`, {
-            method: 'PATCH',
-            body: mapRecordToRow(nextRec)
-          });
-          await this._supaSyncDerived(db, [...actSet], [...stuSet]);
-          await this._supaFetchDb();
-          return nextRec;
+          syncActivityCapacityStatuses(db);
+          syncStudentCollectedHours(db);
+          this._writeLocal(db);
+          return db.records[idx];
         }
+
         const created = {
           ...payload,
           id: generateId('rec'),
-          termArchived: false,
-          archivedAt: '',
-          archivedTermLabel: '',
           createdAt: new Date().toISOString()
         };
-        if (created.activityId) actSet.add(created.activityId);
-        await this._supaReq('records', {
-          method: 'POST',
-          prefer: 'return=representation',
-          body: mapRecordToRow(created)
-        });
         db.records.unshift(created);
-        await this._supaSyncDerived(db, [...actSet], [...stuSet]);
-        await this._supaFetchDb();
-        return created;
-      }
-
-      if (this.useServer) {
-        if (payload.id) {
-          const res = await this._api('PUT', `/api/admin/records/${encodeURIComponent(payload.id)}`, payload);
-          return res.record;
-        }
-        const res = await this._api('POST', '/api/admin/records', payload);
-        return res.record;
-      }
-
-      const db = this._readLocal();
-      if (payload.id) {
-        const idx = db.records.findIndex((r) => r.id === payload.id);
-        if (idx === -1) throw new Error('ไม่พบรายการชั่วโมงที่ต้องการแก้ไข');
-        const nextRec = { ...db.records[idx], ...payload };
-        if (nextRec.termArchived) {
-          nextRec.archivedTermLabel = recTermLabel;
-        }
-        db.records[idx] = nextRec;
         syncActivityCapacityStatuses(db);
         syncStudentCollectedHours(db);
         this._writeLocal(db);
-        return db.records[idx];
-      }
-
-      const created = {
-        ...payload,
-        id: generateId('rec'),
-        createdAt: new Date().toISOString()
-      };
-      db.records.unshift(created);
-      syncActivityCapacityStatuses(db);
-      syncStudentCollectedHours(db);
-      this._writeLocal(db);
-      return created;
+        return created;
+      });
     }
 
     async deleteRecord(recordId) {
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
-        const oldRec = db.records.find((r) => r.id === recordId);
-        await this._supaReq(`records?id=eq.${encodeURIComponent(recordId)}`, {
-          method: 'DELETE'
-        });
-        db.records = db.records.filter((r) => r.id !== recordId);
-        if (oldRec) {
-          await this._supaSyncDerived(
-            db,
-            oldRec.activityId ? [oldRec.activityId] : [],
-            oldRec.studentId ? [oldRec.studentId] : []
-          );
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const db = await this._supaFetchDb();
+          const oldRec = db.records.find((r) => r.id === recordId);
+          await this._supaReq(`records?id=eq.${encodeURIComponent(recordId)}`, {
+            method: 'DELETE'
+          });
+          db.records = db.records.filter((r) => r.id !== recordId);
+          if (oldRec) {
+            await this._supaSyncDerived(
+              db,
+              oldRec.activityId ? [oldRec.activityId] : [],
+              oldRec.studentId ? [oldRec.studentId] : []
+            );
+          }
+          await this._supaFetchDb();
+          return true;
         }
-        await this._supaFetchDb();
+        if (this.useServer) {
+          await this._api('DELETE', `/api/admin/records/${encodeURIComponent(recordId)}`);
+          return true;
+        }
+        const db = this._readLocal();
+        db.records = db.records.filter((r) => r.id !== recordId);
+        syncActivityCapacityStatuses(db);
+        syncStudentCollectedHours(db);
+        this._writeLocal(db);
         return true;
-      }
-      if (this.useServer) {
-        await this._api('DELETE', `/api/admin/records/${encodeURIComponent(recordId)}`);
-        return true;
-      }
-      const db = this._readLocal();
-      db.records = db.records.filter((r) => r.id !== recordId);
-      syncActivityCapacityStatuses(db);
-      syncStudentCollectedHours(db);
-      this._writeLocal(db);
-      return true;
+      });
     }
 
     /**
@@ -2488,156 +2712,216 @@
         throw new Error('จำนวนชั่วโมงต้องเป็นตัวเลขที่ไม่ติดลบ');
       }
 
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_set_student_hours', {
+              p_student_id: studentInternalId,
+              p_hours: val
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่พบนักศึกษา');
+            }
+            if (rpcRes && rpcRes.ok) {
+              await this._supaFetchDb();
+              return this.db.students.find((s) => s.id === studentInternalId) || mapRowToStudent(rpcRes.student || {});
+            }
+          } catch (rpcErr) {
+            if (!rpcErr || !rpcErr.rpcMissing) {
+              throw rpcErr;
+            }
+          }
+
+          const db = await this._supaFetchDb();
+          const student = db.students.find((s) => s.id === studentInternalId);
+          if (!student) throw new Error('ไม่พบนักศึกษา');
+          const approvedSum = roundHours(
+            db.records
+              .filter((r) => r.studentId === studentInternalId && r.status === 'approved' && !r.termArchived)
+              .reduce((acc, r) => acc + (Number(r.hours) || 0), 0)
+          );
+          const offset = roundHours(val - approvedSum);
+          await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
+            method: 'PATCH',
+            body: {
+              hours: val,
+              manual_hours_offset: offset
+            }
+          });
+          await this._supaFetchDb();
+          return this.db.students.find((s) => s.id === studentInternalId) || student;
+        }
+
+        if (this.useServer) {
+          const res = await this._api('PUT', `/api/admin/students/${encodeURIComponent(studentInternalId)}/hours`, {
+            hours: val
+          });
+          return res.student;
+        }
+
+        const db = this._readLocal();
         const student = db.students.find((s) => s.id === studentInternalId);
         if (!student) throw new Error('ไม่พบนักศึกษา');
+
         const approvedSum = roundHours(
           db.records
             .filter((r) => r.studentId === studentInternalId && r.status === 'approved' && !r.termArchived)
             .reduce((acc, r) => acc + (Number(r.hours) || 0), 0)
         );
-        const offset = roundHours(val - approvedSum);
-        await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
-          method: 'PATCH',
-          body: {
-            hours: val,
-            manual_hours_offset: offset
-          }
-        });
-        await this._supaFetchDb();
-        return this.db.students.find((s) => s.id === studentInternalId) || student;
-      }
-
-      if (this.useServer) {
-        const res = await this._api('PUT', `/api/admin/students/${encodeURIComponent(studentInternalId)}/hours`, {
-          hours: val
-        });
-        return res.student;
-      }
-
-      const db = this._readLocal();
-      const student = db.students.find((s) => s.id === studentInternalId);
-      if (!student) throw new Error('ไม่พบนักศึกษา');
-
-      const approvedSum = roundHours(
-        db.records
-          .filter((r) => r.studentId === studentInternalId && r.status === 'approved' && !r.termArchived)
-          .reduce((acc, r) => acc + (Number(r.hours) || 0), 0)
-      );
-      student.manualHoursOffset = roundHours(val - approvedSum);
-      student.hours = val;
-      this._writeLocal(db);
-      return student;
+        student.manualHoursOffset = roundHours(val - approvedSum);
+        student.hours = val;
+        this._writeLocal(db);
+        return student;
+      });
     }
 
     async approveAllForActivity(activityId) {
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_approve_or_complete_activity', {
+              p_activity_id: activityId,
+              p_mode: 'approve_all'
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่พบกิจกรรม');
+            }
+            if (rpcRes && rpcRes.ok) {
+              await this._supaFetchDb();
+              return Number(rpcRes.count || 0);
+            }
+          } catch (rpcErr) {
+            if (!rpcErr || !rpcErr.rpcMissing) {
+              throw rpcErr;
+            }
+          }
+
+          const db = await this._supaFetchDb();
+          const act = db.activities.find((a) => a.id === activityId);
+          const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
+          const toUpdate = db.records.filter(
+            (r) => r.activityId === activityId && r.status === 'pending' && !bannedSet.has(r.studentId)
+          );
+          await Promise.all(
+            toUpdate.map((r) =>
+              this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
+                method: 'PATCH',
+                body: {
+                  status: 'registered',
+                  hours: act ? roundHours(act.hours) : r.hours,
+                  note: 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)',
+                  updated_by: 'admin'
+                }
+              })
+            )
+          );
+          await this._supaFetchDb();
+          return toUpdate.length;
+        }
+
+        if (this.useServer) {
+          const res = await this._api('POST', `/api/admin/activities/${encodeURIComponent(activityId)}/approve-all`, {});
+          return res.count;
+        }
+
+        const db = this._readLocal();
         const act = db.activities.find((a) => a.id === activityId);
         const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
-        const toUpdate = db.records.filter(
-          (r) => r.activityId === activityId && r.status === 'pending' && !bannedSet.has(r.studentId)
-        );
-        await Promise.all(
-          toUpdate.map((r) =>
-            this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
-              method: 'PATCH',
-              body: {
-                status: 'registered',
-                hours: act ? roundHours(act.hours) : r.hours,
-                note: 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)',
-                updated_by: 'admin'
-              }
-            })
-          )
-        );
-        await this._supaFetchDb();
-        return toUpdate.length;
-      }
-
-      if (this.useServer) {
-        const res = await this._api('POST', `/api/admin/activities/${encodeURIComponent(activityId)}/approve-all`, {});
-        return res.count;
-      }
-
-      const db = this._readLocal();
-      const act = db.activities.find((a) => a.id === activityId);
-      const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
-      let count = 0;
-      db.records = db.records.map((r) => {
-        if (r.activityId === activityId && r.status === 'pending' && !bannedSet.has(r.studentId)) {
-          count += 1;
-          return {
-            ...r,
-            status: 'registered',
-            hours: act ? roundHours(act.hours) : r.hours,
-            note: 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)',
-            updatedBy: 'admin'
-          };
-        }
-        return r;
+        let count = 0;
+        db.records = db.records.map((r) => {
+          if (r.activityId === activityId && r.status === 'pending' && !bannedSet.has(r.studentId)) {
+            count += 1;
+            return {
+              ...r,
+              status: 'registered',
+              hours: act ? roundHours(act.hours) : r.hours,
+              note: 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)',
+              updatedBy: 'admin'
+            };
+          }
+          return r;
+        });
+        this._writeLocal(db);
+        return count;
       });
-      this._writeLocal(db);
-      return count;
     }
 
     async completeAllForActivity(activityId) {
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
-        const act = db.activities.find((a) => a.id === activityId);
-        const toUpdate = db.records.filter(
-          (r) => r.activityId === activityId && r.status === 'registered'
-        );
-        const stuIds = [...new Set(toUpdate.map((r) => r.studentId).filter(Boolean))];
-        const updatedHours = act ? roundHours(act.hours) : null;
-        await Promise.all(
-          toUpdate.map((r) =>
-            this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
-              method: 'PATCH',
-              body: {
-                status: 'approved',
-                hours: updatedHours !== null ? updatedHours : r.hours,
-                note: 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว',
-                updated_by: 'admin'
-              }
-            })
-          )
-        );
-        db.records = db.records.map((r) =>
-          r.activityId === activityId && r.status === 'registered'
-            ? { ...r, status: 'approved', hours: updatedHours !== null ? updatedHours : r.hours }
-            : r
-        );
-        await this._supaSyncDerived(db, [], stuIds);
-        await this._supaFetchDb();
-        return toUpdate.length;
-      }
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_approve_or_complete_activity', {
+              p_activity_id: activityId,
+              p_mode: 'complete_all'
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่พบกิจกรรม');
+            }
+            if (rpcRes && rpcRes.ok) {
+              await this._supaFetchDb();
+              return Number(rpcRes.count || 0);
+            }
+          } catch (rpcErr) {
+            if (!rpcErr || !rpcErr.rpcMissing) {
+              throw rpcErr;
+            }
+          }
 
-      if (this.useServer) {
-        const res = await this._api('POST', `/api/admin/activities/${encodeURIComponent(activityId)}/complete-all`, {});
-        return res.count;
-      }
-
-      const db = this._readLocal();
-      const act = db.activities.find((a) => a.id === activityId);
-      let count = 0;
-      db.records = db.records.map((r) => {
-        if (r.activityId === activityId && r.status === 'registered') {
-          count += 1;
-          return {
-            ...r,
-            status: 'approved',
-            hours: act ? roundHours(act.hours) : r.hours,
-            note: 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว',
-            updatedBy: 'admin'
-          };
+          const db = await this._supaFetchDb();
+          const act = db.activities.find((a) => a.id === activityId);
+          const toUpdate = db.records.filter(
+            (r) => r.activityId === activityId && r.status === 'registered'
+          );
+          const stuIds = [...new Set(toUpdate.map((r) => r.studentId).filter(Boolean))];
+          const updatedHours = act ? roundHours(act.hours) : null;
+          await Promise.all(
+            toUpdate.map((r) =>
+              this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
+                method: 'PATCH',
+                body: {
+                  status: 'approved',
+                  hours: updatedHours !== null ? updatedHours : r.hours,
+                  note: 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว',
+                  updated_by: 'admin'
+                }
+              })
+            )
+          );
+          db.records = db.records.map((r) =>
+            r.activityId === activityId && r.status === 'registered'
+              ? { ...r, status: 'approved', hours: updatedHours !== null ? updatedHours : r.hours }
+              : r
+          );
+          await this._supaSyncDerived(db, [], stuIds);
+          await this._supaFetchDb();
+          return toUpdate.length;
         }
-        return r;
+
+        if (this.useServer) {
+          const res = await this._api('POST', `/api/admin/activities/${encodeURIComponent(activityId)}/complete-all`, {});
+          return res.count;
+        }
+
+        const db = this._readLocal();
+        const act = db.activities.find((a) => a.id === activityId);
+        let count = 0;
+        db.records = db.records.map((r) => {
+          if (r.activityId === activityId && r.status === 'registered') {
+            count += 1;
+            return {
+              ...r,
+              status: 'approved',
+              hours: act ? roundHours(act.hours) : r.hours,
+              note: 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว',
+              updatedBy: 'admin'
+            };
+          }
+          return r;
+        });
+        syncStudentCollectedHours(db);
+        this._writeLocal(db);
+        return count;
       });
-      syncStudentCollectedHours(db);
-      this._writeLocal(db);
-      return count;
     }
 
     async batchUpdateRecordStatus(recordIds, targetStatus, customNote) {
@@ -2646,16 +2930,84 @@
         throw new Error('กรุณาเลือกรายการนักศึกษาอย่างน้อย 1 คน');
       }
 
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_batch_update_records', {
+              p_record_ids: ids,
+              p_status: targetStatus,
+              p_note: customNote || ''
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่สามารถอัปเดตสถานะได้');
+            }
+            if (rpcRes && rpcRes.ok) {
+              await this._supaFetchDb();
+              return Number(rpcRes.count || 0);
+            }
+          } catch (rpcErr) {
+            if (!rpcErr || !rpcErr.rpcMissing) {
+              throw rpcErr;
+            }
+          }
+
+          const db = await this._supaFetchDb();
+          const idSet = new Set(ids);
+          const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
+          let count = 0;
+          let skippedBanned = 0;
+          const patchPromises = [];
+          const actIds = new Set();
+          const stuIds = new Set();
+
+          db.records = db.records.map((r) => {
+            if (idSet.has(r.id)) {
+              if (targetStatus === 'registered' && bannedSet.has(r.studentId)) {
+                skippedBanned += 1;
+                return r;
+              }
+              count += 1;
+              if (r.activityId) actIds.add(r.activityId);
+              if (r.studentId) stuIds.add(r.studentId);
+              let defaultNote = r.note;
+              if (targetStatus === 'registered') defaultNote = 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)';
+              else if (targetStatus === 'approved') defaultNote = 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว';
+              else if (targetStatus === 'rejected') defaultNote = 'ไม่อนุมัติ / ไม่ผ่านการเข้าร่วมกิจกรรม';
+              const nextNote = customNote || defaultNote;
+              patchPromises.push(
+                this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
+                  method: 'PATCH',
+                  body: { status: targetStatus, note: nextNote, updated_by: 'admin' }
+                })
+              );
+              return { ...r, status: targetStatus, note: nextNote, updatedBy: 'admin' };
+            }
+            return r;
+          });
+
+          if (count === 0 && skippedBanned > 0) {
+            throw new Error('ไม่สามารถอนุมัติสมัครให้นักศึกษาที่ถูกแบนอยู่ได้ กรุณาปลดแบนก่อน');
+          }
+          await Promise.all(patchPromises);
+          await this._supaSyncDerived(db, [...actIds], [...stuIds]);
+          await this._supaFetchDb();
+          return count;
+        }
+
+        if (this.useServer) {
+          const res = await this._api('POST', '/api/admin/records/batch-status', {
+            ids,
+            status: targetStatus,
+            note: customNote || ''
+          });
+          return res.count;
+        }
+
+        const db = this._readLocal();
         const idSet = new Set(ids);
         const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
         let count = 0;
         let skippedBanned = 0;
-        const patchPromises = [];
-        const actIds = new Set();
-        const stuIds = new Set();
-
         db.records = db.records.map((r) => {
           if (idSet.has(r.id)) {
             if (targetStatus === 'registered' && bannedSet.has(r.studentId)) {
@@ -2663,78 +3015,31 @@
               return r;
             }
             count += 1;
-            if (r.activityId) actIds.add(r.activityId);
-            if (r.studentId) stuIds.add(r.studentId);
             let defaultNote = r.note;
-            if (targetStatus === 'registered') defaultNote = 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)';
-            else if (targetStatus === 'approved') defaultNote = 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว';
-            else if (targetStatus === 'rejected') defaultNote = 'ไม่อนุมัติ / ไม่ผ่านการเข้าร่วมกิจกรรม';
-            const nextNote = customNote || defaultNote;
-            patchPromises.push(
-              this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
-                method: 'PATCH',
-                body: { status: targetStatus, note: nextNote, updated_by: 'admin' }
-              })
-            );
-            return { ...r, status: targetStatus, note: nextNote, updatedBy: 'admin' };
+            if (targetStatus === 'registered') {
+              defaultNote = 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)';
+            } else if (targetStatus === 'approved') {
+              defaultNote = 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว';
+            } else if (targetStatus === 'rejected') {
+              defaultNote = 'ไม่อนุมัติ / ไม่ผ่านการเข้าร่วมกิจกรรม';
+            }
+            return {
+              ...r,
+              status: targetStatus,
+              note: customNote || defaultNote,
+              updatedBy: 'admin'
+            };
           }
           return r;
         });
-
         if (count === 0 && skippedBanned > 0) {
           throw new Error('ไม่สามารถอนุมัติสมัครให้นักศึกษาที่ถูกแบนอยู่ได้ กรุณาปลดแบนก่อน');
         }
-        await Promise.all(patchPromises);
-        await this._supaSyncDerived(db, [...actIds], [...stuIds]);
-        await this._supaFetchDb();
+        syncActivityCapacityStatuses(db);
+        syncStudentCollectedHours(db);
+        this._writeLocal(db);
         return count;
-      }
-
-      if (this.useServer) {
-        const res = await this._api('POST', '/api/admin/records/batch-status', {
-          ids,
-          status: targetStatus,
-          note: customNote || ''
-        });
-        return res.count;
-      }
-
-      const db = this._readLocal();
-      const idSet = new Set(ids);
-      const bannedSet = new Set(db.students.filter((s) => s.isBanned).map((s) => s.id));
-      let count = 0;
-      let skippedBanned = 0;
-      db.records = db.records.map((r) => {
-        if (idSet.has(r.id)) {
-          if (targetStatus === 'registered' && bannedSet.has(r.studentId)) {
-            skippedBanned += 1;
-            return r;
-          }
-          count += 1;
-          let defaultNote = r.note;
-          if (targetStatus === 'registered') {
-            defaultNote = 'แอดมินอนุมัติสมัครแล้ว (รอเช็คชื่อหลังจบงาน)';
-          } else if (targetStatus === 'approved') {
-            defaultNote = 'เช็คชื่อหลังจบงานเรียบร้อยแล้ว';
-          } else if (targetStatus === 'rejected') {
-            defaultNote = 'ไม่อนุมัติ / ไม่ผ่านการเข้าร่วมกิจกรรม';
-          }
-          return {
-            ...r,
-            status: targetStatus,
-            note: customNote || defaultNote,
-            updatedBy: 'admin'
-          };
-        }
-        return r;
       });
-      if (count === 0 && skippedBanned > 0) {
-        throw new Error('ไม่สามารถอนุมัติสมัครให้นักศึกษาที่ถูกแบนอยู่ได้ กรุณาปลดแบนก่อน');
-      }
-      syncActivityCapacityStatuses(db);
-      syncStudentCollectedHours(db);
-      this._writeLocal(db);
-      return count;
     }
 
     async setStudentBanStatus(studentInternalId, isBanned, reason, timingOrDays) {
@@ -2770,7 +3075,63 @@
         }
       }
 
-      if (this.useSupabase) {
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const nowMs = Date.now();
+          let totalMinutes = 0;
+          let finalDays = 0;
+          let finalUntil = '';
+
+          if (cleanBanned) {
+            if (payloadBanUntil) {
+              const untilMs = Date.parse(payloadBanUntil);
+              totalMinutes = Math.max(1, Math.round((untilMs - nowMs) / 60000));
+              finalDays = Math.floor(totalMinutes / 1440);
+              finalUntil = new Date(untilMs).toISOString();
+            } else {
+              totalMinutes = payloadDays * 1440 + payloadHours * 60 + payloadMinutes;
+              if (totalMinutes > 0) {
+                finalDays = Math.floor(totalMinutes / 1440);
+                finalUntil = new Date(nowMs + totalMinutes * 60000).toISOString();
+              }
+            }
+          }
+
+          const rows = await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
+            method: 'PATCH',
+            prefer: 'return=representation',
+            body: {
+              is_banned: cleanBanned,
+              ban_reason: cleanReason,
+              banned_at: cleanBanned ? new Date(nowMs).toISOString() : '',
+              ban_days: cleanBanned ? finalDays : 0,
+              ban_minutes: cleanBanned ? totalMinutes : 0,
+              ban_until: cleanBanned ? finalUntil : ''
+            }
+          });
+          if (!Array.isArray(rows) || !rows.length) {
+            throw new Error('ไม่พบนักศึกษา');
+          }
+          await this._supaFetchDb();
+          return mapRowToStudent(rows[0]);
+        }
+
+        if (this.useServer) {
+          const res = await this._api('PUT', `/api/admin/students/${encodeURIComponent(studentInternalId)}/ban`, {
+            isBanned: cleanBanned,
+            reason: cleanReason,
+            days: payloadDays,
+            hours: payloadHours,
+            minutes: payloadMinutes,
+            banUntil: payloadBanUntil
+          });
+          return res.student;
+        }
+
+        const db = this._readLocal();
+        const student = db.students.find((s) => s.id === studentInternalId);
+        if (!student) throw new Error('ไม่พบนักศึกษา');
+
         const nowMs = Date.now();
         let totalMinutes = 0;
         let finalDays = 0;
@@ -2791,69 +3152,15 @@
           }
         }
 
-        const rows = await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
-          method: 'PATCH',
-          prefer: 'return=representation',
-          body: {
-            is_banned: cleanBanned,
-            ban_reason: cleanReason,
-            banned_at: cleanBanned ? new Date(nowMs).toISOString() : '',
-            ban_days: cleanBanned ? finalDays : 0,
-            ban_minutes: cleanBanned ? totalMinutes : 0,
-            ban_until: cleanBanned ? finalUntil : ''
-          }
-        });
-        if (!Array.isArray(rows) || !rows.length) {
-          throw new Error('ไม่พบนักศึกษา');
-        }
-        await this._supaFetchDb();
-        return mapRowToStudent(rows[0]);
-      }
-
-      if (this.useServer) {
-        const res = await this._api('PUT', `/api/admin/students/${encodeURIComponent(studentInternalId)}/ban`, {
-          isBanned: cleanBanned,
-          reason: cleanReason,
-          days: payloadDays,
-          hours: payloadHours,
-          minutes: payloadMinutes,
-          banUntil: payloadBanUntil
-        });
-        return res.student;
-      }
-
-      const db = this._readLocal();
-      const student = db.students.find((s) => s.id === studentInternalId);
-      if (!student) throw new Error('ไม่พบนักศึกษา');
-
-      const nowMs = Date.now();
-      let totalMinutes = 0;
-      let finalDays = 0;
-      let finalUntil = '';
-
-      if (cleanBanned) {
-        if (payloadBanUntil) {
-          const untilMs = Date.parse(payloadBanUntil);
-          totalMinutes = Math.max(1, Math.round((untilMs - nowMs) / 60000));
-          finalDays = Math.floor(totalMinutes / 1440);
-          finalUntil = new Date(untilMs).toISOString();
-        } else {
-          totalMinutes = payloadDays * 1440 + payloadHours * 60 + payloadMinutes;
-          if (totalMinutes > 0) {
-            finalDays = Math.floor(totalMinutes / 1440);
-            finalUntil = new Date(nowMs + totalMinutes * 60000).toISOString();
-          }
-        }
-      }
-
-      student.isBanned = cleanBanned;
-      student.banReason = cleanReason;
-      student.bannedAt = cleanBanned ? new Date(nowMs).toISOString() : '';
-      student.banDays = cleanBanned ? finalDays : 0;
-      student.banMinutes = cleanBanned ? totalMinutes : 0;
-      student.banUntil = cleanBanned ? finalUntil : '';
-      this._writeLocal(db);
-      return student;
+        student.isBanned = cleanBanned;
+        student.banReason = cleanReason;
+        student.bannedAt = cleanBanned ? new Date(nowMs).toISOString() : '';
+        student.banDays = cleanBanned ? finalDays : 0;
+        student.banMinutes = cleanBanned ? totalMinutes : 0;
+        student.banUntil = cleanBanned ? finalUntil : '';
+        this._writeLocal(db);
+        return student;
+      });
     }
 
     async updateSettings(newSettings) {
@@ -2889,46 +3196,48 @@
         payload.academicYear = academicYear;
       }
 
-      if (this.useSupabase) {
-        const curDb = await this._supaFetchDb();
-        const nextSettings = {
-          ...curDb.settings,
-          allowedDomains: payload.allowedDomains
-        };
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const curDb = await this._supaFetchDb();
+          const nextSettings = {
+            ...curDb.settings,
+            allowedDomains: payload.allowedDomains
+          };
+          if (payload.newAdminPasswordHash) {
+            nextSettings.adminPasswordHash = payload.newAdminPasswordHash;
+          }
+          if (hasSemesterUpdate) {
+            nextSettings.semesterTerm = semesterTerm;
+            nextSettings.academicYear = academicYear;
+            nextSettings.currentSemester = formatSemesterLabel(semesterTerm, academicYear, '');
+          }
+          await this._supaReq('app_settings?on_conflict=id', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates,return=representation',
+            body: mapSettingsToRow(nextSettings)
+          });
+          await this._supaFetchDb();
+          return true;
+        }
+
+        if (this.useServer) {
+          await this._api('PUT', '/api/admin/settings', payload);
+          return true;
+        }
+
+        const db = this._readLocal();
+        db.settings.allowedDomains = payload.allowedDomains;
         if (payload.newAdminPasswordHash) {
-          nextSettings.adminPasswordHash = payload.newAdminPasswordHash;
+          db.settings.adminPasswordHash = payload.newAdminPasswordHash;
         }
         if (hasSemesterUpdate) {
-          nextSettings.semesterTerm = semesterTerm;
-          nextSettings.academicYear = academicYear;
-          nextSettings.currentSemester = formatSemesterLabel(semesterTerm, academicYear, '');
+          db.settings.semesterTerm = semesterTerm;
+          db.settings.academicYear = academicYear;
+          db.settings.currentSemester = formatSemesterLabel(semesterTerm, academicYear, '');
         }
-        await this._supaReq('app_settings?on_conflict=id', {
-          method: 'POST',
-          prefer: 'resolution=merge-duplicates,return=representation',
-          body: mapSettingsToRow(nextSettings)
-        });
-        await this._supaFetchDb();
+        this._writeLocal(db);
         return true;
-      }
-
-      if (this.useServer) {
-        await this._api('PUT', '/api/admin/settings', payload);
-        return true;
-      }
-
-      const db = this._readLocal();
-      db.settings.allowedDomains = payload.allowedDomains;
-      if (payload.newAdminPasswordHash) {
-        db.settings.adminPasswordHash = payload.newAdminPasswordHash;
-      }
-      if (hasSemesterUpdate) {
-        db.settings.semesterTerm = semesterTerm;
-        db.settings.academicYear = academicYear;
-        db.settings.currentSemester = formatSemesterLabel(semesterTerm, academicYear, '');
-      }
-      this._writeLocal(db);
-      return true;
+      });
     }
 
     async resetSemesterHours(password, termOptionsOrLabel) {
@@ -2958,186 +3267,215 @@
 
       const cleanTermLabel = formatSemesterLabel(semesterTerm, academicYear, fallbackLabel);
 
-      if (this.useSupabase) {
-        const db = await this._supaFetchDb();
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_reset_semester', {
+              p_password_hash: passwordHash,
+              p_semester_term: semesterTerm,
+              p_academic_year: academicYear,
+              p_term_label: cleanTermLabel
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่สามารถรีเซ็ตชั่วโมงได้');
+            }
+            if (rpcRes && rpcRes.ok) {
+              await this._supaFetchDb();
+              return {
+                ok: true,
+                resetStudentsCount: Number(rpcRes.resetStudentsCount || 0),
+                archivedRecordsCount: Number(rpcRes.archivedRecordsCount || 0),
+                db: this.db
+              };
+            }
+          } catch (rpcErr) {
+            if (!rpcErr || !rpcErr.rpcMissing) {
+              throw rpcErr;
+            }
+          }
+
+          const db = await this._supaFetchDb();
+          if (passwordHash !== db.settings.adminPasswordHash) {
+            throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง ไม่สามารถรีเซ็ตชั่วโมงได้');
+          }
+
+          const nowIso = new Date().toISOString();
+          const prevTerm = String((db.settings && db.settings.currentSemester) || '').trim();
+          const toArchive = (db.records || []).filter((r) => r.status === 'approved' && !r.termArchived);
+
+          await Promise.all(
+            toArchive.map((r) =>
+              this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
+                method: 'PATCH',
+                body: {
+                  term_archived: true,
+                  archived_at: nowIso,
+                  archived_term_label: r.archivedTermLabel || r.termLabel || prevTerm || inferSemesterFromDate(r.date || r.createdAt).label
+                }
+              })
+            )
+          );
+
+          const resetCount = (db.students || []).length;
+          if (resetCount > 0) {
+            await this._supaReq('students?id=not.is.null', {
+              method: 'PATCH',
+              body: { hours: 0, manual_hours_offset: 0 }
+            });
+          }
+
+          const nextSettings = {
+            ...db.settings,
+            lastHoursResetAt: nowIso,
+            termResetCount: (parseInt(db.settings && db.settings.termResetCount, 10) || 0) + 1,
+            semesterTerm,
+            academicYear,
+            currentSemester: cleanTermLabel
+          };
+          await this._supaReq('app_settings?on_conflict=id', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates,return=representation',
+            body: mapSettingsToRow(nextSettings)
+          });
+          await this._supaFetchDb();
+          return {
+            ok: true,
+            resetStudentsCount: resetCount,
+            archivedRecordsCount: toArchive.length,
+            db: this.db
+          };
+        }
+
+        if (this.useServer) {
+          return await this._api('POST', '/api/admin/reset-semester', {
+            passwordHash,
+            semesterTerm,
+            academicYear,
+            termLabel: cleanTermLabel
+          });
+        }
+
+        const db = this._readLocal();
         if (passwordHash !== db.settings.adminPasswordHash) {
           throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง ไม่สามารถรีเซ็ตชั่วโมงได้');
         }
 
         const nowIso = new Date().toISOString();
         const prevTerm = String((db.settings && db.settings.currentSemester) || '').trim();
-        const toArchive = (db.records || []).filter((r) => r.status === 'approved' && !r.termArchived);
+        let archivedCount = 0;
 
-        await Promise.all(
-          toArchive.map((r) =>
-            this._supaReq(`records?id=eq.${encodeURIComponent(r.id)}`, {
-              method: 'PATCH',
-              body: {
-                term_archived: true,
-                archived_at: nowIso,
-                archived_term_label: r.archivedTermLabel || r.termLabel || prevTerm || inferSemesterFromDate(r.date || r.createdAt).label
-              }
-            })
-          )
-        );
+        db.records = (db.records || []).map((r) => {
+          if (r.status === 'approved' && !r.termArchived) {
+            archivedCount += 1;
+            const next = {
+              ...r,
+              termArchived: true,
+              archivedAt: nowIso
+            };
+            if (!next.archivedTermLabel) {
+              next.archivedTermLabel = next.termLabel || prevTerm || inferSemesterFromDate(next.date || next.createdAt).label;
+            }
+            return next;
+          }
+          return r;
+        });
 
-        const resetCount = (db.students || []).length;
-        if (resetCount > 0) {
-          await this._supaReq('students?id=not.is.null', {
-            method: 'PATCH',
-            body: { hours: 0, manual_hours_offset: 0 }
-          });
-        }
+        let resetCount = 0;
+        db.students = (db.students || []).map((s) => {
+          resetCount += 1;
+          return {
+            ...s,
+            hours: 0,
+            manualHoursOffset: 0
+          };
+        });
 
-        const nextSettings = {
-          ...db.settings,
+        db.settings = {
+          ...(db.settings || {}),
           lastHoursResetAt: nowIso,
           termResetCount: (parseInt(db.settings && db.settings.termResetCount, 10) || 0) + 1,
           semesterTerm,
           academicYear,
           currentSemester: cleanTermLabel
         };
-        await this._supaReq('app_settings?on_conflict=id', {
-          method: 'POST',
-          prefer: 'resolution=merge-duplicates,return=representation',
-          body: mapSettingsToRow(nextSettings)
-        });
-        await this._supaFetchDb();
+
+        this._writeLocal(db);
         return {
           ok: true,
           resetStudentsCount: resetCount,
-          archivedRecordsCount: toArchive.length,
+          archivedRecordsCount: archivedCount,
           db: this.db
         };
-      }
-
-      if (this.useServer) {
-        return await this._api('POST', '/api/admin/reset-semester', {
-          passwordHash,
-          semesterTerm,
-          academicYear,
-          termLabel: cleanTermLabel
-        });
-      }
-
-      const db = this._readLocal();
-      if (passwordHash !== db.settings.adminPasswordHash) {
-        throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง ไม่สามารถรีเซ็ตชั่วโมงได้');
-      }
-
-      const nowIso = new Date().toISOString();
-      const prevTerm = String((db.settings && db.settings.currentSemester) || '').trim();
-      let archivedCount = 0;
-
-      db.records = (db.records || []).map((r) => {
-        if (r.status === 'approved' && !r.termArchived) {
-          archivedCount += 1;
-          const next = {
-            ...r,
-            termArchived: true,
-            archivedAt: nowIso
-          };
-          if (!next.archivedTermLabel) {
-            next.archivedTermLabel = next.termLabel || prevTerm || inferSemesterFromDate(next.date || next.createdAt).label;
-          }
-          return next;
-        }
-        return r;
       });
-
-      let resetCount = 0;
-      db.students = (db.students || []).map((s) => {
-        resetCount += 1;
-        return {
-          ...s,
-          hours: 0,
-          manualHoursOffset: 0
-        };
-      });
-
-      db.settings = {
-        ...(db.settings || {}),
-        lastHoursResetAt: nowIso,
-        termResetCount: (parseInt(db.settings && db.settings.termResetCount, 10) || 0) + 1,
-        semesterTerm,
-        academicYear,
-        currentSemester: cleanTermLabel
-      };
-
-      this._writeLocal(db);
-      return {
-        ok: true,
-        resetStudentsCount: resetCount,
-        archivedRecordsCount: archivedCount,
-        db: this.db
-      };
     }
 
     async importDatabase(jsonData) {
       if (!jsonData || !Array.isArray(jsonData.students) || !Array.isArray(jsonData.activities) || !Array.isArray(jsonData.records)) {
         throw new Error('รูปแบบไฟล์ข้อมูลไม่ถูกต้อง');
       }
-      if (this.useSupabase) {
-        const cloned = JSON.parse(JSON.stringify(jsonData));
-        const curDb = await this._supaFetchDb();
-        cloned.settings = {
-          ...(createSeedDatabase().settings),
-          ...(cloned.settings || {}),
-          adminPasswordHash: (cloned.settings && cloned.settings.adminPasswordHash) || curDb.settings.adminPasswordHash
-        };
-        syncSemesterMetadata(cloned);
-        syncActivityCapacityStatuses(cloned);
-        syncStudentCollectedHours(cloned);
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const cloned = JSON.parse(JSON.stringify(jsonData));
+          const curDb = await this._supaFetchDb();
+          cloned.settings = {
+            ...(createSeedDatabase().settings),
+            ...(cloned.settings || {}),
+            adminPasswordHash: (cloned.settings && cloned.settings.adminPasswordHash) || curDb.settings.adminPasswordHash
+          };
+          syncSemesterMetadata(cloned);
+          syncActivityCapacityStatuses(cloned);
+          syncStudentCollectedHours(cloned);
 
-        await this._supaReq('records?id=not.is.null', { method: 'DELETE' });
-        await this._supaReq('activities?id=not.is.null', { method: 'DELETE' });
-        await this._supaReq('students?id=not.is.null', { method: 'DELETE' });
+          await this._supaReq('records?id=not.is.null', { method: 'DELETE' });
+          await this._supaReq('activities?id=not.is.null', { method: 'DELETE' });
+          await this._supaReq('students?id=not.is.null', { method: 'DELETE' });
 
-        await this._supaReq('app_settings?on_conflict=id', {
-          method: 'POST',
-          prefer: 'resolution=merge-duplicates,return=representation',
-          body: mapSettingsToRow(cloned.settings)
-        });
-
-        const stuIds = new Set(cloned.students.map((s) => s.id));
-        const actIds = new Set(cloned.activities.map((a) => a.id));
-
-        if (cloned.students.length) {
-          await this._supaReq('students', {
+          await this._supaReq('app_settings?on_conflict=id', {
             method: 'POST',
-            prefer: 'resolution=merge-duplicates',
-            body: cloned.students.map(mapStudentToRow)
+            prefer: 'resolution=merge-duplicates,return=representation',
+            body: mapSettingsToRow(cloned.settings)
           });
+
+          const stuIds = new Set(cloned.students.map((s) => s.id));
+          const actIds = new Set(cloned.activities.map((a) => a.id));
+
+          if (cloned.students.length) {
+            await this._supaReq('students', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates',
+              body: cloned.students.map(mapStudentToRow)
+            });
+          }
+          if (cloned.activities.length) {
+            await this._supaReq('activities', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates',
+              body: cloned.activities.map(mapActivityToRow)
+            });
+          }
+          const validRecords = cloned.records
+            .filter((r) => stuIds.has(r.studentId))
+            .map((r) => ({
+              ...r,
+              activityId: r.activityId && actIds.has(r.activityId) ? r.activityId : null
+            }));
+          if (validRecords.length) {
+            await this._supaReq('records', {
+              method: 'POST',
+              prefer: 'resolution=merge-duplicates',
+              body: validRecords.map(mapRecordToRow)
+            });
+          }
+          await this._supaFetchDb();
+          return true;
         }
-        if (cloned.activities.length) {
-          await this._supaReq('activities', {
-            method: 'POST',
-            prefer: 'resolution=merge-duplicates',
-            body: cloned.activities.map(mapActivityToRow)
-          });
+        if (this.useServer) {
+          await this._api('POST', '/api/admin/import', jsonData);
+          return true;
         }
-        const validRecords = cloned.records
-          .filter((r) => stuIds.has(r.studentId))
-          .map((r) => ({
-            ...r,
-            activityId: r.activityId && actIds.has(r.activityId) ? r.activityId : null
-          }));
-        if (validRecords.length) {
-          await this._supaReq('records', {
-            method: 'POST',
-            prefer: 'resolution=merge-duplicates',
-            body: validRecords.map(mapRecordToRow)
-          });
-        }
-        await this._supaFetchDb();
+        this._writeLocal(jsonData);
         return true;
-      }
-      if (this.useServer) {
-        await this._api('POST', '/api/admin/import', jsonData);
-        return true;
-      }
-      this._writeLocal(jsonData);
-      return true;
+      });
     }
   }
 

@@ -2016,6 +2016,7 @@
   }
 
   async function init() {
+    store.setClientContext({ role: 'admin', studentId: null });
     populateDropdowns();
     adminCalendar = new window.ActivityCalendar(els.calendarRoot, {
       mode: 'admin',
