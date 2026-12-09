@@ -435,6 +435,7 @@
 
   function computeDbSignature(db) {
     if (!db) return '';
+    const byIdAsc = (a, b) => String((a && a.id) || '').localeCompare(String((b && b.id) || ''));
     const s = db.settings || {};
     const domains = Array.isArray(s.allowedDomains) ? s.allowedDomains.join(',') : '';
     const settingsSig = [
@@ -448,6 +449,8 @@
     ].join('|');
 
     const studentsSig = (db.students || [])
+      .slice()
+      .sort(byIdAsc)
       .map((st) => {
         const av = st.avatar ? `${st.avatar.length}:${st.avatar.slice(-16)}` : '';
         return [
@@ -463,6 +466,8 @@
           roundHours(st.manualHoursOffset || 0),
           st.isBanned ? 1 : 0,
           st.banReason || '',
+          st.banDays || 0,
+          st.banMinutes || 0,
           st.banUntil || '',
           av
         ].join('~');
@@ -470,6 +475,8 @@
       .join(';');
 
     const actsSig = (db.activities || [])
+      .slice()
+      .sort(byIdAsc)
       .map((a) =>
         [
           a.id,
@@ -491,6 +498,8 @@
       .join(';');
 
     const recsSig = (db.records || [])
+      .slice()
+      .sort(byIdAsc)
       .map((r) =>
         [
           r.id,
@@ -502,11 +511,13 @@
           roundHours(r.hours || 0),
           r.status,
           r.note || '',
+          r.updatedBy || '',
           r.applicantStudentId || '',
           r.applicantName || '',
           r.applicantPhone || '',
           r.applicantNote || '',
           r.termArchived ? 1 : 0,
+          r.archivedAt || '',
           r.termLabel || '',
           r.archivedTermLabel || ''
         ].join('~')
@@ -673,6 +684,11 @@
   }
 
   function getConfiguredSupabase() {
+    const cfgUrl = normalizeSupabaseUrl(CFG.SUPABASE_URL);
+    const cfgKey = String(CFG.SUPABASE_ANON_KEY || '').trim();
+    if (cfgUrl && cfgKey) {
+      return { url: cfgUrl, anonKey: cfgKey, source: 'config' };
+    }
     let override = null;
     try {
       const raw = CFG.SUPABASE_OVERRIDE_KEY && global.localStorage
@@ -686,11 +702,6 @@
     const ovKey = override && override.anonKey ? String(override.anonKey).trim() : '';
     if (ovUrl && ovKey) {
       return { url: ovUrl, anonKey: ovKey, source: 'override' };
-    }
-    const cfgUrl = normalizeSupabaseUrl(CFG.SUPABASE_URL);
-    const cfgKey = String(CFG.SUPABASE_ANON_KEY || '').trim();
-    if (cfgUrl && cfgKey) {
-      return { url: cfgUrl, anonKey: cfgKey, source: 'config' };
     }
     return { url: '', anonKey: '', source: 'none' };
   }
@@ -997,11 +1008,14 @@
       this._reconnectTimer = null;
       this._reconnectAttempt = 0;
       this._resyncDeferredTimer = null;
+      this._resyncQueued = false;
+      this._reconnectingCloud = false;
       this._lastSyncAt = 0;
       this._activeMutations = 0;
       this._mutationSeq = 0;
       this._clientRole = 'public';
       this._activeStudentId = null;
+      this._avatarCache = new Map();
       this._rpcSupported = true;
       this._broadcast = null;
       this._realtimeBound = false;
@@ -1117,8 +1131,10 @@
         return false;
       }
       if (this._syncPromise) {
+        this._resyncQueued = true;
         return await this._syncPromise;
       }
+      this._resyncQueued = false;
       this._syncPromise = (async () => {
         const seqAtStart = this._mutationSeq;
         const prevSig = this._lastSig || computeDbSignature(this.db);
@@ -1146,6 +1162,12 @@
         return await this._syncPromise;
       } finally {
         this._syncPromise = null;
+        if (this._resyncQueued && this._activeMutations === 0) {
+          this._resyncQueued = false;
+          setTimeout(() => {
+            this.syncIfChanged('queued');
+          }, 50);
+        }
       }
     }
 
@@ -1209,11 +1231,41 @@
       }
     }
 
+    _isCloudConfigured() {
+      const cfg = this.supabaseConfig && this.supabaseConfig.url ? this.supabaseConfig : getConfiguredSupabase();
+      return Boolean(cfg.url && cfg.anonKey);
+    }
+
+    isCloudOffline() {
+      return Boolean(this._isCloudConfigured() && !this.useSupabase && !this.useServer);
+    }
+
+    async _tryReconnectCloud() {
+      if (this._reconnectingCloud || this.useSupabase || !this._isCloudConfigured()) return false;
+      this._reconnectingCloud = true;
+      try {
+        await this.init();
+        if (this.useSupabase) {
+          this._emitChange('reconnected', false);
+          return true;
+        }
+      } catch (_err) {
+        // remain offline and retry later
+      } finally {
+        this._reconnectingCloud = false;
+      }
+      return false;
+    }
+
     _schedulePollTimer(baseIntervalMs) {
       this._clearPollTimer();
       const jitter = Math.floor(Math.random() * 1400);
       this._pollTimer = setInterval(() => {
         if (typeof document !== 'undefined' && document.hidden) return;
+        if (!this.useSupabase && !this.useServer && this._isCloudConfigured()) {
+          this._tryReconnectCloud();
+          return;
+        }
         this.syncIfChanged('poll');
       }, baseIntervalMs + jitter);
     }
@@ -1302,7 +1354,10 @@
       }
 
       this._teardownSupabaseChannel();
-      const scheduleRealtimeRefresh = () => {
+      const scheduleRealtimeRefresh = (payload) => {
+        if (payload && payload.table === 'students' && payload.new && payload.new.id) {
+          this._avatarCache.delete(payload.new.id);
+        }
         if (this._supaDebounceTimer) clearTimeout(this._supaDebounceTimer);
         const jitterMs = this._clientRole === 'admin'
           ? 120
@@ -1316,10 +1371,10 @@
       try {
         const channel = this._supaClient
           .channel(`pkru_activity_realtime_${this._instanceId}_${Date.now()}`)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, scheduleRealtimeRefresh)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, scheduleRealtimeRefresh)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'activities' }, scheduleRealtimeRefresh)
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, scheduleRealtimeRefresh);
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, () => scheduleRealtimeRefresh())
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, (payload) => scheduleRealtimeRefresh(payload))
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'activities' }, () => scheduleRealtimeRefresh())
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, () => scheduleRealtimeRefresh());
 
         this._supaChannel = channel;
         channel.subscribe((status) => {
@@ -1328,7 +1383,8 @@
             this._reconnectAttempt = 0;
             this._clearReconnectTimer();
             this._setRealtimeStatus('subscribed');
-            this._schedulePollTimer(15000);
+            this._schedulePollTimer(5000);
+            this.syncIfChanged('subscribed');
           } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
             this._setRealtimeStatus('polling');
             this._schedulePollTimer(4000);
@@ -1359,33 +1415,51 @@
       if (opt.prefer) {
         headers.Prefer = opt.prefer;
       }
+      if (opt.headers && typeof opt.headers === 'object') {
+        Object.keys(opt.headers).forEach((k) => {
+          headers[k] = opt.headers[k];
+        });
+      }
       if (opt.body !== undefined) {
         headers['Content-Type'] = 'application/json';
       }
 
-      const timeoutMs = opt.timeoutMs || 12000;
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      const timerId = controller
-        ? setTimeout(() => {
-            try { controller.abort(); } catch (_e) {}
-          }, timeoutMs)
-        : null;
-      let res;
-      try {
-        res = await fetch(`${cfg.url}/rest/v1/${path}`, {
-          method,
-          headers,
-          cache: 'no-store',
-          signal: controller ? controller.signal : undefined,
-          body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined
-        });
-      } catch (fetchErr) {
-        if (fetchErr && fetchErr.name === 'AbortError') {
+      const timeoutMs = opt.timeoutMs || 25000;
+      const maxAttempts = method === 'GET' && !opt.noRetry ? 2 : 1;
+      let res = null;
+      let lastFetchErr = null;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timerId = controller
+          ? setTimeout(() => {
+              try { controller.abort(); } catch (_e) {}
+            }, timeoutMs)
+          : null;
+        try {
+          res = await fetch(`${cfg.url}/rest/v1/${path}`, {
+            method,
+            headers,
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined,
+            body: opt.body !== undefined ? JSON.stringify(opt.body) : undefined
+          });
+          lastFetchErr = null;
+          break;
+        } catch (fetchErr) {
+          lastFetchErr = fetchErr;
+          if (attempt + 1 < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 150));
+            continue;
+          }
+        } finally {
+          if (timerId) clearTimeout(timerId);
+        }
+      }
+      if (lastFetchErr) {
+        if (lastFetchErr.name === 'AbortError') {
           throw new Error('เชื่อมต่อ Supabase เกินเวลาที่กำหนด กรุณาตรวจสอบอินเทอร์เน็ตหรือ Project URL');
         }
-        throw fetchErr;
-      } finally {
-        if (timerId) clearTimeout(timerId);
+        throw lastFetchErr;
       }
       const text = await res.text();
       let data = null;
@@ -1432,6 +1506,7 @@
       try {
         return await this._supaReq(`rpc/${fnName}`, {
           method: 'POST',
+          timeoutMs: 25000,
           body: params || {}
         });
       } catch (err) {
@@ -1442,21 +1517,55 @@
       }
     }
 
+    async _supaFetchAll(path, options) {
+      const pageSize = 1000;
+      const baseOpt = { ...(options || {}) };
+      const firstPage = await this._supaReq(path, baseOpt);
+      if (!Array.isArray(firstPage) || firstPage.length < pageSize) {
+        return Array.isArray(firstPage) ? firstPage : [];
+      }
+      const all = firstPage.slice();
+      const seenIds = new Set(firstPage.map((r) => r && r.id).filter(Boolean));
+      for (let page = 1; page < 25; page += 1) {
+        const start = page * pageSize;
+        const end = start + pageSize - 1;
+        const rows = await this._supaReq(path, {
+          ...baseOpt,
+          headers: {
+            ...(baseOpt.headers || {}),
+            Range: `${start}-${end}`,
+            'Range-Unit': 'items'
+          }
+        });
+        if (!Array.isArray(rows) || !rows.length) break;
+        let added = 0;
+        rows.forEach((r) => {
+          const rid = r && r.id;
+          if (!rid || !seenIds.has(rid)) {
+            if (rid) seenIds.add(rid);
+            all.push(r);
+            added += 1;
+          }
+        });
+        if (rows.length < pageSize || added === 0) break;
+      }
+      return all;
+    }
+
     async _supaFetchDb(options) {
       const readOnlySync = Boolean(options && options.readOnlySync);
-      const useLightStudentCols = Boolean(readOnlySync && this._clientRole === 'student' && this._activeStudentId);
-      const stuQuery = useLightStudentCols
-        ? 'students?select=id,student_id,full_name,email,phone,faculty,major,year,hours,manual_hours_offset,is_banned,ban_reason,banned_at,ban_days,ban_minutes,ban_until,created_at&order=created_at.desc'
-        : 'students?select=*&order=created_at.desc';
+      const forceAvatars = Boolean(options && options.forceAvatars);
+      const timeoutMs = options && options.timeoutMs ? options.timeoutMs : 25000;
+      const stuQuery = 'students?select=id,student_id,full_name,email,phone,faculty,major,year,hours,manual_hours_offset,is_banned,ban_reason,banned_at,ban_days,ban_minutes,ban_until,created_at&order=created_at.desc,id.asc';
 
       const reqs = [
-        this._supaReq('app_settings?id=eq.main&select=*'),
-        this._supaReq(stuQuery),
-        this._supaReq('activities?select=*&order=date.asc'),
-        this._supaReq('records?select=*&order=created_at.desc')
+        this._supaReq('app_settings?id=eq.main&select=*', { timeoutMs }),
+        this._supaFetchAll(stuQuery, { timeoutMs }),
+        this._supaFetchAll('activities?select=*&order=date.asc,id.asc', { timeoutMs }),
+        this._supaFetchAll('records?select=*&order=created_at.desc,id.desc', { timeoutMs })
       ];
-      if (useLightStudentCols) {
-        reqs.push(this._supaReq(`students?id=eq.${encodeURIComponent(this._activeStudentId)}&select=id,avatar`));
+      if (this._clientRole === 'student' && this._activeStudentId) {
+        reqs.push(this._supaReq(`students?id=eq.${encodeURIComponent(this._activeStudentId)}&select=id,avatar`, { timeoutMs }));
       }
 
       const [settingsRows, studentRows, activityRows, recordRows, ownAvatarRows] = await Promise.all(reqs);
@@ -1489,22 +1598,52 @@
       const prevStudentsMap = new Map(
         (this.db && Array.isArray(this.db.students) ? this.db.students : []).map((s) => [s.id, s])
       );
-      const ownAvatarRow = Array.isArray(ownAvatarRows)
-        ? ownAvatarRows.find((r) => r && r.id === this._activeStudentId)
-        : null;
+      if (Array.isArray(ownAvatarRows)) {
+        ownAvatarRows.forEach((r) => {
+          if (r && r.id && r.avatar) {
+            this._avatarCache.set(r.id, r.avatar);
+          }
+        });
+      }
+
+      // ฝั่งแอดมิน: ดึงรูปโปรไฟล์เฉพาะรายที่ยังไม่มีในแคช (หรือเมื่อกดอัปเดตด้วยตนเอง) แบ่งชุดละ 25 คนเพื่อลดขนาด Request ไม่ให้ Timeout
+      if (this._clientRole === 'admin' && Array.isArray(studentRows) && studentRows.length) {
+        const missingIds = studentRows
+          .map((r) => r && r.id)
+          .filter((id) => id && (forceAvatars || !this._avatarCache.has(id)));
+        if (missingIds.length) {
+          const chunkSize = 25;
+          for (let i = 0; i < missingIds.length; i += chunkSize) {
+            const chunk = missingIds.slice(i, i + chunkSize);
+            const inExpr = chunk.map((id) => encodeURIComponent(id)).join(',');
+            const avatarRows = await this._supaReq(
+              `students?select=id,avatar&id=in.(${inExpr})`,
+              { timeoutMs, noRetry: true }
+            ).catch(() => []);
+            if (Array.isArray(avatarRows)) {
+              avatarRows.forEach((ar) => {
+                if (ar && ar.id && ar.avatar) {
+                  this._avatarCache.set(ar.id, ar.avatar);
+                }
+              });
+            }
+          }
+        }
+      }
 
       const students = (Array.isArray(studentRows) ? studentRows : []).map((row) => {
         const mapped = mapRowToStudent(row);
-        if (useLightStudentCols) {
-          const prev = prevStudentsMap.get(mapped.id);
-          if (mapped.id === this._activeStudentId && ownAvatarRow && ownAvatarRow.avatar) {
-            mapped.avatar = ownAvatarRow.avatar;
-          } else if (!mapped.avatar && prev && prev.avatar) {
-            mapped.avatar = prev.avatar;
-          }
-          if (!mapped.passwordHash && prev && prev.passwordHash) {
-            mapped.passwordHash = prev.passwordHash;
-          }
+        const prev = prevStudentsMap.get(mapped.id);
+        if (mapped.avatar) {
+          this._avatarCache.set(mapped.id, mapped.avatar);
+        } else if (this._avatarCache.has(mapped.id)) {
+          mapped.avatar = this._avatarCache.get(mapped.id);
+        } else if (prev && prev.avatar) {
+          mapped.avatar = prev.avatar;
+          this._avatarCache.set(mapped.id, prev.avatar);
+        }
+        if (!mapped.passwordHash && prev && prev.passwordHash) {
+          mapped.passwordHash = prev.passwordHash;
         }
         return mapped;
       });
@@ -1647,16 +1786,25 @@
         this.supabaseConfig = getConfiguredSupabase();
 
         if (this.supabaseConfig.url && this.supabaseConfig.anonKey) {
-          try {
-            await this._supaReq('app_settings?select=id&limit=1', { timeoutMs: 8000 });
-            this.useSupabase = true;
-            this.storageMode = 'supabase';
-            await this.refresh();
-            return this.db;
-          } catch (err) {
-            this.useSupabase = false;
-            this.supabaseError = err.message || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
+          let lastErr = null;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            try {
+              this.useSupabase = true;
+              this.storageMode = 'supabase';
+              await this._supaFetchDb({ timeoutMs: 15000 });
+              return this.db;
+            } catch (err) {
+              lastErr = err;
+              this.useSupabase = false;
+              this.storageMode = 'local';
+              if (attempt === 0 && (!err || !err.status)) {
+                await new Promise((r) => setTimeout(r, 250));
+                continue;
+              }
+              break;
+            }
           }
+          this.supabaseError = (lastErr && lastErr.message) || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
         }
 
         if (global.location && /^https?:$/i.test(global.location.protocol)) {
@@ -1790,6 +1938,13 @@
         this._notifyDataUpdated(this.db);
         return this.db;
       }
+      if (this._clientRole === 'student' && this._isCloudConfigured()) {
+        this.db = createSeedDatabase();
+        if (!this._lastSig) {
+          this._lastSig = computeDbSignature(this.db);
+        }
+        return this.db;
+      }
       this.db = this._readLocal();
       if (!this._lastSig) {
         this._lastSig = computeDbSignature(this.db);
@@ -1915,9 +2070,17 @@
             }
             throw postErr;
           }
+          this._activeStudentId = student.id;
+          if (student.avatar) {
+            this._avatarCache.set(student.id, student.avatar);
+          }
           await this._supaFetchDb();
           return student;
         });
+      }
+
+      if (this._clientRole === 'student' && this.isCloudOffline()) {
+        throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
       }
 
       if (this.useServer) {
@@ -1982,13 +2145,22 @@
       }
 
       if (this.useSupabase) {
-        const db = await this._supaFetchDb();
-        const student = db.students.find(
+        const cleanQuery = idOrEmail.replace(/[(),]/g, '');
+        const rows = await this._supaReq(
+          `students?or=(email.eq.${encodeURIComponent(cleanQuery)},student_id.ilike.${encodeURIComponent(cleanQuery)})&select=*&limit=5`
+        );
+        const candidates = (Array.isArray(rows) ? rows : []).map(mapRowToStudent);
+        const student = candidates.find(
           (s) => s.email.toLowerCase() === idOrEmail || s.studentId.toLowerCase() === idOrEmail
         );
         if (!student || student.passwordHash !== passwordHash) {
           throw new Error('อีเมล/รหัสนักศึกษา หรือรหัสผ่านไม่ถูกต้อง');
         }
+        this._activeStudentId = student.id;
+        if (student.avatar) {
+          this._avatarCache.set(student.id, student.avatar);
+        }
+        await this._supaFetchDb();
         return student;
       }
 
@@ -1998,6 +2170,10 @@
           passwordHash
         });
         return res.student;
+      }
+
+      if (this._clientRole === 'student' && this.isCloudOffline()) {
+        throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
       }
 
       const db = this._readLocal();
@@ -2047,6 +2223,9 @@
             throw new Error('ไม่พบข้อมูลนักศึกษา');
           }
           const updated = mapRowToStudent(rows[0]);
+          if (updated.avatar) {
+            this._avatarCache.set(updated.id, updated.avatar);
+          }
           await this._supaFetchDb();
           return updated;
         }
@@ -2062,6 +2241,10 @@
             avatar
           });
           return res.student;
+        }
+
+        if (this._clientRole === 'student' && this.isCloudOffline()) {
+          throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
         }
 
         const db = this._readLocal();
@@ -2255,6 +2438,10 @@
           return res.record;
         }
 
+        if (this._clientRole === 'student' && this.isCloudOffline()) {
+          throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
+        }
+
         const db = this._readLocal();
         const stu = db.students.find((s) => s.id === studentInternalId);
         if (!stu) throw new Error('ไม่พบข้อมูลนักศึกษา');
@@ -2363,6 +2550,10 @@
           return true;
         }
 
+        if (this._clientRole === 'student' && this.isCloudOffline()) {
+          throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
+        }
+
         const db = this._readLocal();
         const idx = db.records.findIndex(
           (r) => r.id === recordId && r.studentId === studentInternalId
@@ -2457,12 +2648,26 @@
 
       return await this._runMutation(async () => {
         if (this.useSupabase) {
-          const db = await this._supaFetchDb();
+          const db = (this.db && Array.isArray(this.db.activities)) ? this.db : await this._supaFetchDb();
           if (payload.id) {
-            const existingAct = db.activities.find((a) => a.id === payload.id);
-            if (!existingAct) throw new Error('ไม่พบกิจกรรมที่ต้องการแก้ไข');
+            let idx = db.activities.findIndex((a) => a.id === payload.id);
+            if (idx === -1) {
+              const freshDb = await this._supaFetchDb();
+              idx = freshDb.activities.findIndex((a) => a.id === payload.id);
+              if (idx === -1) throw new Error('ไม่พบกิจกรรมที่ต้องการแก้ไข');
+              const existingAct = freshDb.activities[idx];
+              const merged = { ...existingAct, ...payload, autoClosedFull: false };
+              freshDb.activities[idx] = merged;
+              syncActivityCapacityStatuses(freshDb);
+              await this._supaReq(`activities?id=eq.${encodeURIComponent(payload.id)}`, {
+                method: 'PATCH',
+                body: mapActivityToRow(freshDb.activities[idx])
+              });
+              await this._supaFetchDb();
+              return freshDb.activities[idx];
+            }
+            const existingAct = db.activities[idx];
             const merged = { ...existingAct, ...payload, autoClosedFull: false };
-            const idx = db.activities.findIndex((a) => a.id === payload.id);
             db.activities[idx] = merged;
             syncActivityCapacityStatuses(db);
             await this._supaReq(`activities?id=eq.${encodeURIComponent(payload.id)}`, {
@@ -2584,12 +2789,16 @@
 
       return await this._runMutation(async () => {
         if (this.useSupabase) {
-          const db = await this._supaFetchDb();
+          let db = (this.db && Array.isArray(this.db.records)) ? this.db : await this._supaFetchDb();
           const actSet = new Set();
           const stuSet = new Set([payload.studentId]);
           if (payload.id) {
-            const idx = db.records.findIndex((r) => r.id === payload.id);
-            if (idx === -1) throw new Error('ไม่พบรายการชั่วโมงที่ต้องการแก้ไข');
+            let idx = db.records.findIndex((r) => r.id === payload.id);
+            if (idx === -1) {
+              db = await this._supaFetchDb();
+              idx = db.records.findIndex((r) => r.id === payload.id);
+              if (idx === -1) throw new Error('ไม่พบรายการชั่วโมงที่ต้องการแก้ไข');
+            }
             const oldRec = db.records[idx];
             if (oldRec.activityId) actSet.add(oldRec.activityId);
             if (oldRec.studentId) stuSet.add(oldRec.studentId);
@@ -2674,7 +2883,7 @@
     async deleteRecord(recordId) {
       return await this._runMutation(async () => {
         if (this.useSupabase) {
-          const db = await this._supaFetchDb();
+          const db = (this.db && Array.isArray(this.db.records)) ? this.db : await this._supaFetchDb();
           const oldRec = db.records.find((r) => r.id === recordId);
           await this._supaReq(`records?id=eq.${encodeURIComponent(recordId)}`, {
             method: 'DELETE'

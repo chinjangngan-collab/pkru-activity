@@ -25,6 +25,8 @@
     loginForm: document.getElementById('student-login-form'),
     registerForm: document.getElementById('student-register-form'),
     authErrorBox: document.getElementById('auth-error-box'),
+    authCloudStatus: document.getElementById('auth-cloud-status'),
+    authReconnectBtn: document.getElementById('auth-reconnect-btn'),
 
     regAvatarCard: document.getElementById('reg-avatar-card'),
     regAvatarPreview: document.getElementById('reg-avatar-preview'),
@@ -58,6 +60,8 @@
 
     semesterTag: document.getElementById('stu-semester-tag'),
     realtimeBadge: document.getElementById('stu-realtime-badge'),
+    syncBtn: document.getElementById('stu-sync-btn'),
+    cloudWarning: document.getElementById('stu-cloud-warning'),
     collectedHours: document.getElementById('stu-collected-hours'),
     approvedCount: document.getElementById('stu-approved-count'),
     pendingCount: document.getElementById('stu-pending-count'),
@@ -197,17 +201,57 @@
   }
 
   function renderRealtimeBadge() {
-    if (!els.realtimeBadge) return;
-    if (store.useSupabase) {
-      if (store.realtimeStatus === 'subscribed') {
-        els.realtimeBadge.textContent = '● Real-time สด';
+    const cloudOffline = store.isCloudOffline();
+    if (els.realtimeBadge) {
+      if (store.useSupabase) {
+        if (store.realtimeStatus === 'subscribed') {
+          els.realtimeBadge.textContent = '● Real-time สด';
+        } else {
+          els.realtimeBadge.textContent = '● อัปเดตอัตโนมัติ (Cloud)';
+        }
+        els.realtimeBadge.style.background = 'rgba(16, 185, 129, 0.28)';
+        els.realtimeBadge.style.borderColor = 'rgba(167, 243, 208, 0.45)';
+      } else if (store.useServer) {
+        els.realtimeBadge.textContent = '● อัปเดตอัตโนมัติ';
+        els.realtimeBadge.style.background = 'rgba(16, 185, 129, 0.28)';
+        els.realtimeBadge.style.borderColor = 'rgba(167, 243, 208, 0.45)';
+      } else if (cloudOffline) {
+        els.realtimeBadge.textContent = '⚠ ไม่ได้เชื่อมฐานข้อมูลกลาง';
+        els.realtimeBadge.style.background = 'rgba(220, 38, 38, 0.55)';
+        els.realtimeBadge.style.borderColor = 'rgba(254, 202, 202, 0.7)';
       } else {
-        els.realtimeBadge.textContent = '● อัปเดตอัตโนมัติ (Cloud)';
+        els.realtimeBadge.textContent = '● Real-time ข้ามแท็บ';
       }
-    } else if (store.useServer) {
-      els.realtimeBadge.textContent = '● อัปเดตอัตโนมัติ';
-    } else {
-      els.realtimeBadge.textContent = '● Real-time ข้ามแท็บ';
+    }
+
+    if (els.authCloudStatus) {
+      if (store.useSupabase) {
+        els.authCloudStatus.textContent = 'เชื่อมต่อฐานข้อมูลกลาง (Supabase Cloud) พร้อมใช้งาน';
+        els.authCloudStatus.style.color = 'var(--success-text)';
+        if (els.authReconnectBtn) els.authReconnectBtn.classList.add('hidden');
+      } else if (cloudOffline) {
+        const supa = store.getSupabaseStatus();
+        els.authCloudStatus.textContent = `ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (${supa.error || 'ขาดการเชื่อมต่อ'}) — ข้อมูลอาจไม่ตรงกับเครื่องอื่น`;
+        els.authCloudStatus.style.color = 'var(--danger-text)';
+        if (els.authReconnectBtn) els.authReconnectBtn.classList.remove('hidden');
+      } else if (store.useServer) {
+        els.authCloudStatus.textContent = 'โหมดฐานข้อมูลเซิร์ฟเวอร์ในเครื่องพร้อมใช้งาน';
+        els.authCloudStatus.style.color = 'var(--text-muted)';
+        if (els.authReconnectBtn) els.authReconnectBtn.classList.add('hidden');
+      } else {
+        els.authCloudStatus.textContent = '';
+        if (els.authReconnectBtn) els.authReconnectBtn.classList.add('hidden');
+      }
+    }
+
+    if (els.cloudWarning) {
+      if (cloudOffline) {
+        els.cloudWarning.innerHTML = '<strong>⚠ ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ในขณะนี้</strong> — ระบบกำลังพยายามเชื่อมต่อใหม่อัตโนมัติ ข้อมูลที่เห็นอาจไม่อัปเดตตรงกับเครื่องอื่น';
+        els.cloudWarning.classList.remove('hidden');
+      } else {
+        els.cloudWarning.classList.add('hidden');
+        els.cloudWarning.innerHTML = '';
+      }
     }
   }
 
@@ -216,9 +260,11 @@
     const student = getCurrentStudent();
     if (!student) {
       currentStudentId = null;
-      try {
-        sessionStorage.removeItem(CFG.STUDENT_SESSION_KEY);
-      } catch (_e) {}
+      if (!store.isCloudOffline()) {
+        try {
+          sessionStorage.removeItem(CFG.STUDENT_SESSION_KEY);
+        } catch (_e) {}
+      }
       els.dashView.classList.add('hidden');
       els.authView.classList.remove('hidden');
       return;
@@ -945,6 +991,35 @@
         if (submitBtn) submitBtn.disabled = false;
       }
     });
+
+    const handleManualSync = async (btn) => {
+      if (btn && btn.disabled) return;
+      if (btn) btn.disabled = true;
+      try {
+        if (store.isCloudOffline()) {
+          await store.init();
+          if (store.isCloudOffline()) {
+            throw new Error(store.getSupabaseStatus().error || 'ยังไม่สามารถเชื่อมต่อฐานข้อมูลกลางได้');
+          }
+        } else {
+          await store.refresh();
+        }
+        renderStudentView();
+        U.showToast('อัปเดตข้อมูลล่าสุดจากฐานข้อมูลกลางแล้ว', 'success');
+      } catch (err) {
+        renderRealtimeBadge();
+        U.showToast((err && err.message) || 'ซิงก์ข้อมูลไม่สำเร็จ', 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+
+    if (els.authReconnectBtn) {
+      els.authReconnectBtn.addEventListener('click', () => handleManualSync(els.authReconnectBtn));
+    }
+    if (els.syncBtn) {
+      els.syncBtn.addEventListener('click', () => handleManualSync(els.syncBtn));
+    }
   }
 
   async function init() {
@@ -982,7 +1057,7 @@
 
     if (savedId && store.db.students.some((s) => s.id === savedId)) {
       currentStudentId = savedId;
-    } else if (savedId) {
+    } else if (savedId && !store.isCloudOffline()) {
       store.setClientContext({ role: 'student', studentId: null });
     }
     renderStudentView();
@@ -999,6 +1074,16 @@
     store.subscribe((evt) => {
       renderRealtimeBadge();
       if (evt && evt.statusOnly) return;
+
+      if (!currentStudentId && store.db && Array.isArray(store.db.students)) {
+        try {
+          const pendingSavedId = sessionStorage.getItem(CFG.STUDENT_SESSION_KEY);
+          if (pendingSavedId && store.db.students.some((s) => s.id === pendingSavedId)) {
+            currentStudentId = pendingSavedId;
+            store.setClientContext({ role: 'student', studentId: pendingSavedId });
+          }
+        } catch (_err) {}
+      }
 
       const curStu = getCurrentStudent();
       if (curStu) {

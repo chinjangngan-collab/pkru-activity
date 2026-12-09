@@ -8,6 +8,7 @@
   const CFG = window.APP_CONFIG;
   const U = window.ActivityUtils;
   const store = window.activityStore;
+  const SAFE_AVATAR = "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2040%2040'%3E%3Crect%20width='40'%20height='40'%20fill='%23dbeafe'/%3E%3C/svg%3E";
 
   let currentAdmin = null;
   let activeSection = 'overview';
@@ -218,8 +219,8 @@
       els.loginStatus.textContent = 'โหมดฐานข้อมูล: เชื่อมต่อ Supabase (Cloud) พร้อมใช้งาน';
       els.loginStatus.style.color = 'var(--success-text)';
     } else if (supa.configured && supa.error) {
-      els.loginStatus.textContent = `ไม่สามารถเชื่อม Supabase (${supa.error}) — กำลังใช้โหมดสำรองในเครื่อง`;
-      els.loginStatus.style.color = 'var(--warning-text)';
+      els.loginStatus.textContent = `⚠ ไม่สามารถเชื่อม Supabase (${supa.error}) — กำลังใช้ข้อมูลสำรองเฉพาะเครื่องนี้ (ข้อมูลไม่ตรงกับเครื่องอื่น)`;
+      els.loginStatus.style.color = 'var(--danger-text)';
     } else if (store.useServer) {
       els.loginStatus.textContent = 'โหมดฐานข้อมูล: เซิร์ฟเวอร์ท้องถิ่น (data/db.json)';
       els.loginStatus.style.color = 'var(--text-muted)';
@@ -231,14 +232,21 @@
 
   function updateSidebarStorageLabel() {
     if (!els.sidebarStorageMode) return;
+    const supa = store.getSupabaseStatus();
     if (store.useSupabase) {
       els.sidebarStorageMode.textContent = store.realtimeStatus === 'subscribed'
         ? 'โหมดฐานข้อมูล: Supabase (Real-time)'
         : 'โหมดฐานข้อมูล: Supabase (อัปเดตอัตโนมัติ)';
+      els.sidebarStorageMode.style.color = '';
     } else if (store.useServer) {
       els.sidebarStorageMode.textContent = 'โหมดฐานข้อมูล: เซิร์ฟเวอร์ (อัปเดตอัตโนมัติ)';
+      els.sidebarStorageMode.style.color = '';
+    } else if (supa.configured) {
+      els.sidebarStorageMode.textContent = '⚠ ไม่ได้เชื่อม Cloud (ข้อมูลเฉพาะเครื่อง)';
+      els.sidebarStorageMode.style.color = '#fecaca';
     } else {
       els.sidebarStorageMode.textContent = 'โหมดฐานข้อมูล: เบราว์เซอร์ (Real-time ข้ามแท็บ)';
+      els.sidebarStorageMode.style.color = '';
     }
   }
 
@@ -393,7 +401,7 @@
               ${
                 stu
                   ? `<div class="student-cell">
-                      <img src="${stu.avatar}" alt="">
+                      <img src="${stu.avatar || SAFE_AVATAR}" alt="">
                       <div>
                         <div class="cell-title">${U.escapeHtml(r.applicantName || stu.fullName)}${renderBanBadge(stu)}</div>
                         <div class="cell-sub">${U.escapeHtml(r.applicantStudentId || stu.studentId)} • ${U.escapeHtml(r.applicantEmail || stu.email)}${(r.applicantPhone || stu.phone) ? ` • โทร ${U.escapeHtml(r.applicantPhone || stu.phone)}` : ''}</div>
@@ -555,7 +563,7 @@
               ${
                 stu
                   ? `<div class="student-cell">
-                      <img src="${stu.avatar}" alt="">
+                      <img src="${stu.avatar || SAFE_AVATAR}" alt="">
                       <div>
                         <div class="cell-title">${U.escapeHtml(r.applicantName || stu.fullName)}${renderBanBadge(stu)}</div>
                         <div class="cell-sub">${U.escapeHtml(r.applicantStudentId || stu.studentId)}${(r.applicantPhone || stu.phone) ? ` • โทร ${U.escapeHtml(r.applicantPhone || stu.phone)}` : ''}</div>
@@ -618,7 +626,7 @@
             <tr>
               <td>
                 <div class="student-cell">
-                  <img src="${s.avatar}" alt="${U.escapeHtml(s.fullName)}">
+                  <img src="${s.avatar || SAFE_AVATAR}" alt="${U.escapeHtml(s.fullName)}">
                   <div>
                     <div class="cell-title">${U.escapeHtml(s.fullName)}</div>
                     <div class="cell-sub">รหัส ${U.escapeHtml(s.studentId)}</div>
@@ -672,7 +680,7 @@
             <tr>
               <td>
                 <div class="student-cell">
-                  <img src="${s.avatar}" alt="${U.escapeHtml(s.fullName)}">
+                  <img src="${s.avatar || SAFE_AVATAR}" alt="${U.escapeHtml(s.fullName)}">
                   <div>
                     <div class="cell-title">${U.escapeHtml(s.fullName)}<span class="badge badge-danger" style="margin-left: 6px;">Blacklist</span></div>
                     <div class="cell-sub">รหัส ${U.escapeHtml(s.studentId)} • ชม.สะสม ${U.formatHours(stuHours)} ชม.</div>
@@ -839,7 +847,7 @@
               ${
                 stu
                   ? `<div class="student-cell">
-                      <img src="${stu.avatar}" alt="">
+                      <img src="${stu.avatar || SAFE_AVATAR}" alt="">
                       <div>
                         <div class="cell-title">${U.escapeHtml(dispName)}${renderBanBadge(stu)}</div>
                         <div class="cell-sub">${U.escapeHtml(subContact)}</div>
@@ -1036,7 +1044,7 @@
                 ${
                   stu
                     ? `<div class="student-cell">
-                        <img src="${stu.avatar}" alt="">
+                        <img src="${stu.avatar || SAFE_AVATAR}" alt="">
                         <div>
                           <div class="cell-title">${U.escapeHtml(appName)}${renderBanBadge(stu)}</div>
                           <div class="cell-sub">${U.escapeHtml(appSub)}</div>
@@ -1435,9 +1443,25 @@
     });
 
     els.overviewRefreshBtn.addEventListener('click', async () => {
-      await store.refresh();
-      renderAll();
-      U.showToast('อัปเดตข้อมูลล่าสุดแล้ว', 'info');
+      if (els.overviewRefreshBtn.disabled) return;
+      els.overviewRefreshBtn.disabled = true;
+      try {
+        if (store.isCloudOffline()) {
+          await store.init();
+        } else {
+          await store.refresh({ forceAvatars: true });
+        }
+        renderAll();
+        if (store.isCloudOffline()) {
+          U.showToast('ยังไม่สามารถเชื่อมต่อ Supabase ได้ ข้อมูลอาจไม่ตรงกับเครื่องอื่น', 'error');
+        } else {
+          U.showToast('อัปเดตข้อมูลล่าสุดแล้ว', 'info');
+        }
+      } catch (err) {
+        U.showToast((err && err.message) || 'อัปเดตข้อมูลไม่สำเร็จ', 'error');
+      } finally {
+        els.overviewRefreshBtn.disabled = false;
+      }
     });
 
     // เข้าสู่ระบบ / ออกจากระบบแอดมิน
@@ -1758,13 +1782,17 @@
 
       const btnDelAct = e.target.closest('[data-delete-activity]');
       if (btnDelAct) {
+        if (btnDelAct.disabled) return;
         if (!confirm('ยืนยันการลบกิจกรรมนี้หรือไม่? (ประวัติชั่วโมงที่อนุมัติแล้วจะยังคงอยู่)')) return;
+        btnDelAct.disabled = true;
         try {
           await store.deleteActivity(btnDelAct.dataset.deleteActivity);
           renderAll();
           U.showToast('ลบกิจกรรมเรียบร้อยแล้ว', 'info');
         } catch (err) {
           U.showToast(err.message, 'error');
+        } finally {
+          btnDelAct.disabled = false;
         }
         return;
       }
@@ -1777,6 +1805,7 @@
 
       const btnStageApprove = e.target.closest('[data-stage-approve]');
       if (btnStageApprove) {
+        if (btnStageApprove.disabled) return;
         const rec = (store.db.records || []).find((r) => r.id === btnStageApprove.dataset.stageApprove);
         if (!rec) return;
         const stu = getStudentById(rec.studentId);
@@ -1784,6 +1813,7 @@
           U.showToast('นักศึกษารายนี้ถูกแบนอยู่ ไม่สามารถอนุมัติสมัครได้ กรุณาปลดแบนก่อน', 'error');
           return;
         }
+        btnStageApprove.disabled = true;
         try {
           await store.saveRecord({
             ...rec,
@@ -1794,14 +1824,18 @@
           U.showToast('อนุมัติสมัครเข้าร่วมกิจกรรมเรียบร้อยแล้ว (รอเช็คชื่อจบงาน)', 'success');
         } catch (err) {
           U.showToast(err.message, 'error');
+        } finally {
+          btnStageApprove.disabled = false;
         }
         return;
       }
 
       const btnStageComplete = e.target.closest('[data-stage-complete]');
       if (btnStageComplete) {
+        if (btnStageComplete.disabled) return;
         const rec = (store.db.records || []).find((r) => r.id === btnStageComplete.dataset.stageComplete);
         if (!rec) return;
+        btnStageComplete.disabled = true;
         try {
           await store.saveRecord({
             ...rec,
@@ -1812,15 +1846,19 @@
           U.showToast('เช็คชื่อหลังจบงานเรียบร้อยแล้ว', 'success');
         } catch (err) {
           U.showToast(err.message, 'error');
+        } finally {
+          btnStageComplete.disabled = false;
         }
         return;
       }
 
       const btnReject = e.target.closest('[data-quick-reject]');
       if (btnReject) {
+        if (btnReject.disabled) return;
         const rec = (store.db.records || []).find((r) => r.id === btnReject.dataset.quickReject);
         if (!rec) return;
         const rejectNote = rec.status === 'registered' ? 'ไม่มาร่วมงาน / ไม่ผ่านการเช็คชื่อจบงาน' : 'ไม่อนุมัติคำขอสมัครเข้าร่วมกิจกรรม';
+        btnReject.disabled = true;
         try {
           await store.saveRecord({
             ...rec,
@@ -1831,6 +1869,8 @@
           U.showToast('บันทึกสถานะเรียบร้อยแล้ว', 'info');
         } catch (err) {
           U.showToast(err.message, 'error');
+        } finally {
+          btnReject.disabled = false;
         }
         return;
       }
@@ -1843,13 +1883,17 @@
 
       const btnDelRec = e.target.closest('[data-delete-record]');
       if (btnDelRec) {
+        if (btnDelRec.disabled) return;
         if (!confirm('ต้องการลบรายการชั่วโมงนี้ใช่หรือไม่?')) return;
+        btnDelRec.disabled = true;
         try {
           await store.deleteRecord(btnDelRec.dataset.deleteRecord);
           renderAll();
           U.showToast('ลบรายการชั่วโมงเรียบร้อยแล้ว', 'info');
         } catch (err) {
           U.showToast(err.message, 'error');
+        } finally {
+          btnDelRec.disabled = false;
         }
         return;
       }
@@ -1868,15 +1912,19 @@
 
       const btnUnbanStu = e.target.closest('[data-unban-student]');
       if (btnUnbanStu) {
+        if (btnUnbanStu.disabled) return;
         const stu = getStudentById(btnUnbanStu.dataset.unbanStudent);
         if (!stu) return;
         if (!confirm(`ยืนยันการปลดแบนนักศึกษา "${stu.fullName}" ใช่หรือไม่?`)) return;
+        btnUnbanStu.disabled = true;
         try {
           await store.setStudentBanStatus(stu.id, false, '');
           renderAll();
           U.showToast(`ปลดแบน "${stu.fullName}" เรียบร้อยแล้ว`, 'success');
         } catch (err) {
           U.showToast(err.message, 'error');
+        } finally {
+          btnUnbanStu.disabled = false;
         }
         return;
       }
