@@ -137,11 +137,74 @@
   function isValidProfileImage(dataUrl) {
     if (typeof dataUrl !== 'string') return false;
     return /^data:image\/(jpeg|jpg|png|webp|gif|svg\+xml);base64,/i.test(dataUrl) ||
-      /^data:image\/svg\+xml;charset=utf-8,/i.test(dataUrl);
+      /^data:image\/svg\+xml;charset=utf-8,/i.test(dataUrl) ||
+      /^https:\/\/[a-z0-9.-]+\/storage\/v1\/object\/public\/avatars\/[^\s"'<>]+$/i.test(dataUrl);
+  }
+
+  function shrinkProfileDataUrl(dataUrl, options) {
+    const forceSquare = Boolean(options && options.forceSquare);
+    return new Promise((resolve) => {
+      if (typeof dataUrl !== 'string' || !/^data:image\//i.test(dataUrl) || (!forceSquare && dataUrl.length <= 18000)) {
+        resolve(dataUrl);
+        return;
+      }
+      if (typeof Image !== 'function' || typeof document === 'undefined') {
+        resolve(dataUrl);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDataUrlLen = 18000;
+          const probeWebp = renderSquareAvatar(img, 64, 'image/webp', 0.7);
+          const mime = probeWebp.startsWith('data:image/webp') ? 'image/webp' : 'image/jpeg';
+          const steps = [
+            { size: 160, q: 0.72 },
+            { size: 160, q: 0.56 },
+            { size: 140, q: 0.48 },
+            { size: 120, q: 0.42 }
+          ];
+          let best = '';
+          for (let i = 0; i < steps.length; i += 1) {
+            const candidate = renderSquareAvatar(img, steps[i].size, mime, steps[i].q);
+            if (!best || candidate.length < best.length) {
+              best = candidate;
+            }
+            if (candidate.length <= maxDataUrlLen) {
+              best = candidate;
+              break;
+            }
+          }
+          resolve(best && (forceSquare || best.length < dataUrl.length) ? best : dataUrl);
+        } catch (_err) {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
+  function renderSquareAvatar(img, size, mime, quality) {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx) {
+      ctx.imageSmoothingQuality = 'high';
+    }
+    const minSide = Math.min(img.width, img.height);
+    const sx = (img.width - minSide) / 2;
+    const sy = (img.height - minSide) / 2;
+    ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+    return canvas.toDataURL(mime, quality);
   }
 
   /**
-   * แปลงไฟล์รูปภาพที่อัปโหลดให้เป็นรูปสี่เหลี่ยมจัตุรัสขนาดพอเหมาะ (320x320 JPEG)
+   * แปลงและบีบอัดไฟล์รูปภาพที่อัปโหลดให้เป็นสี่เหลี่ยมจัตุรัสขนาดเล็กพิเศษ (ไม่เกิน ~13.5 KB)
    */
   function processProfileImage(file) {
     return new Promise((resolve, reject) => {
@@ -161,27 +224,21 @@
 
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
-      reader.onload = () => {
+      reader.onload = async () => {
+        const rawUrl = String(reader.result || '');
+        try {
+          const optimized = await shrinkProfileDataUrl(rawUrl, { forceSquare: true });
+          if (optimized && isValidProfileImage(optimized) && /^data:image\/(webp|jpeg|jpg)/i.test(optimized)) {
+            resolve(optimized);
+            return;
+          }
+        } catch (_err) {
+          // fallback below
+        }
         const img = new Image();
         img.onerror = () => reject(new Error('ไฟล์ที่เลือกไม่ใช่รูปภาพที่สมบูรณ์'));
-        img.onload = () => {
-          const size = 320;
-          const canvas = document.createElement('canvas');
-          canvas.width = size;
-          canvas.height = size;
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, size, size);
-
-          const minSide = Math.min(img.width, img.height);
-          const sx = (img.width - minSide) / 2;
-          const sy = (img.height - minSide) / 2;
-          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-
-          const output = canvas.toDataURL('image/jpeg', 0.86);
-          resolve(output);
-        };
-        img.src = reader.result;
+        img.onload = () => resolve(renderSquareAvatar(img, 160, 'image/jpeg', 0.65));
+        img.src = rawUrl;
       };
       reader.readAsDataURL(file);
     });
@@ -1013,6 +1070,7 @@
       this._lastSyncAt = 0;
       this._activeMutations = 0;
       this._mutationSeq = 0;
+      this._initSeq = 0;
       this._clientRole = 'public';
       this._activeStudentId = null;
       this._avatarCache = new Map();
@@ -1023,11 +1081,20 @@
 
     setClientContext(ctx) {
       if (!ctx || typeof ctx !== 'object') return;
+      const prevRole = this._clientRole;
+      const prevStudentId = this._activeStudentId;
       if (ctx.role === 'admin' || ctx.role === 'student' || ctx.role === 'public') {
         this._clientRole = ctx.role;
       }
       if (Object.prototype.hasOwnProperty.call(ctx, 'studentId')) {
         this._activeStudentId = ctx.studentId || null;
+      }
+      if (
+        this._listeners.size &&
+        this.useSupabase &&
+        (prevRole !== this._clientRole || prevStudentId !== this._activeStudentId || (this._activeStudentId && !this._supaChannel))
+      ) {
+        this._restartRealtime();
       }
     }
 
@@ -1312,8 +1379,13 @@
       if (!this._listeners.size) return;
 
       if (this.useSupabase) {
+        // หน้าเข้าสู่ระบบนักศึกษาที่ยังไม่ล็อกอิน ไม่ต้องเปิด WebSocket Realtime ค้างไว้เพื่อลดโหลดการเชื่อมต่อพร้อมกัน
+        if (this._clientRole === 'student' && !this._activeStudentId) {
+          this._setRealtimeStatus('idle');
+          return;
+        }
         this._setRealtimeStatus('connecting');
-        this._schedulePollTimer(4000);
+        this._schedulePollTimer(6000);
         this._startSupabaseRealtime();
       } else if (this.useServer) {
         this._setRealtimeStatus('polling');
@@ -1383,7 +1455,7 @@
             this._reconnectAttempt = 0;
             this._clearReconnectTimer();
             this._setRealtimeStatus('subscribed');
-            this._schedulePollTimer(5000);
+            this._schedulePollTimer(this._clientRole === 'admin' ? 15000 : 30000);
             this.syncIfChanged('subscribed');
           } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
             this._setRealtimeStatus('polling');
@@ -1555,17 +1627,23 @@
     async _supaFetchDb(options) {
       const readOnlySync = Boolean(options && options.readOnlySync);
       const forceAvatars = Boolean(options && options.forceAvatars);
+      const fullTables = Boolean(options && options.fullTables);
       const timeoutMs = options && options.timeoutMs ? options.timeoutMs : 25000;
+      const loginScreenOnly = Boolean(!fullTables && this._clientRole === 'student' && !this._activeStudentId);
       const stuQuery = 'students?select=id,student_id,full_name,email,phone,faculty,major,year,hours,manual_hours_offset,is_banned,ban_reason,banned_at,ban_days,ban_minutes,ban_until,created_at&order=created_at.desc,id.asc';
 
       const reqs = [
-        this._supaReq('app_settings?id=eq.main&select=*', { timeoutMs }),
-        this._supaFetchAll(stuQuery, { timeoutMs }),
-        this._supaFetchAll('activities?select=*&order=date.asc,id.asc', { timeoutMs }),
-        this._supaFetchAll('records?select=*&order=created_at.desc,id.desc', { timeoutMs })
+        this._supaReq('app_settings?id=eq.main&select=*', { timeoutMs })
       ];
-      if (this._clientRole === 'student' && this._activeStudentId) {
-        reqs.push(this._supaReq(`students?id=eq.${encodeURIComponent(this._activeStudentId)}&select=id,avatar`, { timeoutMs }));
+      if (!loginScreenOnly) {
+        reqs.push(
+          this._supaFetchAll(stuQuery, { timeoutMs }),
+          this._supaFetchAll('activities?select=*&order=date.asc,id.asc', { timeoutMs }),
+          this._supaFetchAll('records?select=*&order=created_at.desc,id.desc', { timeoutMs })
+        );
+        if (this._clientRole === 'student' && this._activeStudentId) {
+          reqs.push(this._supaReq(`students?id=eq.${encodeURIComponent(this._activeStudentId)}&select=id,avatar`, { timeoutMs }));
+        }
       }
 
       const [settingsRows, studentRows, activityRows, recordRows, ownAvatarRows] = await Promise.all(reqs);
@@ -1677,6 +1755,13 @@
 
       if (
         options &&
+        options.initSeq !== undefined &&
+        options.initSeq !== this._initSeq
+      ) {
+        return this.db;
+      }
+      if (
+        options &&
         options.expectedMutationSeq !== undefined &&
         (this._mutationSeq !== options.expectedMutationSeq || this._activeMutations > 0)
       ) {
@@ -1723,6 +1808,85 @@
         await Promise.all(tasks);
       }
       this.db = db;
+    }
+
+    async _uploadAvatarToSupabaseStorage(studentId, avatarValue) {
+      if (typeof avatarValue !== 'string' || !/^data:image\//i.test(avatarValue)) {
+        return avatarValue;
+      }
+      const compactUrl = await shrinkProfileDataUrl(avatarValue);
+      if (!this.useSupabase) return compactUrl;
+
+      const cfg = this.supabaseConfig && this.supabaseConfig.url ? this.supabaseConfig : getConfiguredSupabase();
+      if (!cfg.url || !cfg.anonKey) return compactUrl;
+
+      const match = compactUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+      if (!match) return compactUrl;
+      const mime = match[1].toLowerCase();
+      const b64 = match[2];
+      const ext = mime.includes('webp') ? 'webp' : (mime.includes('png') ? 'png' : 'jpg');
+
+      try {
+        const binStr = global.atob(b64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i += 1) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        const isJwtKey = cfg.anonKey.split('.').length === 3 && cfg.anonKey.startsWith('eyJ');
+        const headers = {
+          apikey: cfg.anonKey,
+          'Content-Type': mime,
+          'x-upsert': 'true',
+          'cache-control': '31536000'
+        };
+        if (isJwtKey) {
+          headers.Authorization = `Bearer ${cfg.anonKey}`;
+        }
+        const safeId = encodeURIComponent(String(studentId || generateId('stu')).replace(/[^a-zA-Z0-9_-]/g, '_'));
+        const objectPath = `${safeId}.${ext}`;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timerId = controller ? setTimeout(() => { try { controller.abort(); } catch (_e) {} }, 12000) : null;
+        try {
+          const res = await fetch(`${cfg.url}/storage/v1/object/avatars/${objectPath}`, {
+            method: 'POST',
+            headers,
+            signal: controller ? controller.signal : undefined,
+            body: bytes
+          });
+          if (res.ok) {
+            return `${cfg.url}/storage/v1/object/public/avatars/${objectPath}?v=${Date.now()}`;
+          }
+        } finally {
+          if (timerId) clearTimeout(timerId);
+        }
+      } catch (_storageErr) {
+        // หากยังไม่เปิด Bucket หรืออัปโหลด Storage ไม่ผ่าน ให้เก็บ Data URL ขนาดเล็ก (~5 KB) ไว้ในคอลัมน์ avatar แทน
+      }
+      return compactUrl;
+    }
+
+    _optimizeLegacyStudentAvatar(student) {
+      if (!student || !this.useSupabase || typeof student.avatar !== 'string') return;
+      if (!/^data:image\//i.test(student.avatar) || student.avatar.length <= 20000) return;
+      setTimeout(async () => {
+        try {
+          const optimized = await this._uploadAvatarToSupabaseStorage(student.id, student.avatar);
+          if (!optimized || optimized === student.avatar) return;
+          if (optimized.length >= student.avatar.length) return;
+          await this._supaReq(`students?id=eq.${encodeURIComponent(student.id)}`, {
+            method: 'PATCH',
+            body: { avatar: optimized }
+          });
+          student.avatar = optimized;
+          this._avatarCache.set(student.id, optimized);
+          if (this.db && Array.isArray(this.db.students)) {
+            const target = this.db.students.find((s) => s.id === student.id);
+            if (target) target.avatar = optimized;
+          }
+        } catch (_err) {
+          // ignore background optimization failure
+        }
+      }, 1500);
     }
 
     async connectSupabaseOverride(url, anonKey) {
@@ -1778,7 +1942,9 @@
     }
 
     async init() {
+      const myInitSeq = ++this._initSeq;
       const runInit = async () => {
+        if (myInitSeq !== this._initSeq) return this.db;
         this.useSupabase = false;
         this.useServer = false;
         this.storageMode = 'local';
@@ -1786,30 +1952,24 @@
         this.supabaseConfig = getConfiguredSupabase();
 
         if (this.supabaseConfig.url && this.supabaseConfig.anonKey) {
-          let lastErr = null;
-          for (let attempt = 0; attempt < 2; attempt += 1) {
-            try {
-              this.useSupabase = true;
-              this.storageMode = 'supabase';
-              await this._supaFetchDb({ timeoutMs: 15000 });
-              return this.db;
-            } catch (err) {
-              lastErr = err;
-              this.useSupabase = false;
-              this.storageMode = 'local';
-              if (attempt === 0 && (!err || !err.status)) {
-                await new Promise((r) => setTimeout(r, 250));
-                continue;
-              }
-              break;
-            }
+          try {
+            this.useSupabase = true;
+            this.storageMode = 'supabase';
+            await this._supaFetchDb({ timeoutMs: 25000, initSeq: myInitSeq });
+            return this.db;
+          } catch (err) {
+            if (myInitSeq !== this._initSeq) return this.db;
+            this.useSupabase = false;
+            this.storageMode = 'local';
+            this.supabaseError = (err && err.message) || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
           }
-          this.supabaseError = (lastErr && lastErr.message) || 'ไม่สามารถเชื่อมต่อ Supabase ได้';
         }
 
+        if (myInitSeq !== this._initSeq) return this.db;
         if (global.location && /^https?:$/i.test(global.location.protocol)) {
           try {
             const res = await fetch('/api/health', { cache: 'no-store' });
+            if (myInitSeq !== this._initSeq) return this.db;
             if (res.ok) {
               const health = await res.json();
               if (health && health.ok) {
@@ -1818,14 +1978,19 @@
               }
             }
           } catch (_err) {
+            if (myInitSeq !== this._initSeq) return this.db;
             this.useServer = false;
           }
         }
+        if (myInitSeq !== this._initSeq) return this.db;
         await this.refresh();
         return this.db;
       };
       this._initPromise = runInit();
       const loadedDb = await this._initPromise;
+      if (myInitSeq !== this._initSeq) {
+        return this.db;
+      }
       this._lastSig = computeDbSignature(loadedDb);
       if (this._listeners.size) {
         this._restartRealtime();
@@ -2023,15 +2188,22 @@
 
       if (this.useSupabase) {
         return await this._runMutation(async () => {
-          const db = await this._supaFetchDb();
-          if (db.students.some((s) => s.email.toLowerCase() === email)) {
+          const cleanQEmail = email.replace(/[(),]/g, '');
+          const cleanQId = studentId.replace(/[(),]/g, '');
+          const existingRows = await this._supaReq(
+            `students?or=(email.eq.${encodeURIComponent(cleanQEmail)},student_id.eq.${encodeURIComponent(cleanQId)})&select=id,email,student_id&limit=10`
+          );
+          const existingList = (Array.isArray(existingRows) ? existingRows : []).map(mapRowToStudent);
+          if (existingList.some((s) => s.email.toLowerCase() === email)) {
             throw new Error('อีเมลมหาวิทยาลัยนี้ถูกลงทะเบียนในระบบแล้ว');
           }
-          if (db.students.some((s) => s.studentId === studentId)) {
+          if (existingList.some((s) => s.studentId === studentId)) {
             throw new Error('รหัสนักศึกษานี้ถูกลงทะเบียนในระบบแล้ว');
           }
+          const stuId = generateId('stu');
+          const finalAvatar = await this._uploadAvatarToSupabaseStorage(stuId, avatar);
           const student = {
-            id: generateId('stu'),
+            id: stuId,
             studentId,
             fullName,
             email,
@@ -2041,7 +2213,7 @@
             year: year || '1',
             hours: 0,
             manualHoursOffset: 0,
-            avatar,
+            avatar: finalAvatar,
             isBanned: false,
             banReason: '',
             bannedAt: '',
@@ -2161,6 +2333,7 @@
           this._avatarCache.set(student.id, student.avatar);
         }
         await this._supaFetchDb();
+        this._optimizeLegacyStudentAvatar(student);
         return student;
       }
 
@@ -2207,6 +2380,7 @@
 
       return await this._runMutation(async () => {
         if (this.useSupabase) {
+          const finalAvatar = await this._uploadAvatarToSupabaseStorage(studentInternalId, avatar);
           const rows = await this._supaReq(`students?id=eq.${encodeURIComponent(studentInternalId)}`, {
             method: 'PATCH',
             prefer: 'return=representation',
@@ -2216,7 +2390,7 @@
               faculty,
               major,
               year: year || '1',
-              avatar
+              avatar: finalAvatar
             }
           });
           if (!Array.isArray(rows) || !rows.length) {

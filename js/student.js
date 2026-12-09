@@ -713,12 +713,13 @@
       if (!file) return;
       try {
         const dataUrl = await U.processProfileImage(file);
+        const approxKb = Math.max(0.5, ((String(dataUrl).split(',')[1] || '').length * 0.75) / 1024);
         regAvatarDataUrl = dataUrl;
         els.regAvatarPreview.innerHTML = `<img src="${dataUrl}" alt="ตัวอย่างรูปโปรไฟล์">`;
         els.regAvatarCard.classList.add('has-image');
         els.regAvatarCard.classList.remove('is-invalid');
         els.regAvatarStatus.className = 'form-hint valid';
-        els.regAvatarStatus.textContent = '✓ ตั้งรูปโปรไฟล์เรียบร้อย';
+        els.regAvatarStatus.textContent = `✓ ตั้งรูปโปรไฟล์เรียบร้อย (${approxKb.toFixed(1)} KB)`;
         showAuthError('');
       } catch (err) {
         U.showToast(err.message, 'error');
@@ -1055,9 +1056,9 @@
     bindEvents();
     await store.init();
 
-    if (savedId && store.db.students.some((s) => s.id === savedId)) {
+    if (!currentStudentId && savedId && store.db.students.some((s) => s.id === savedId)) {
       currentStudentId = savedId;
-    } else if (savedId && !store.isCloudOffline()) {
+    } else if (!currentStudentId && savedId && !store.isCloudOffline()) {
       store.setClientContext({ role: 'student', studentId: null });
     }
     renderStudentView();
