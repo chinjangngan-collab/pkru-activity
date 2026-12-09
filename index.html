@@ -29,6 +29,10 @@
       </div>
 
       <div id="auth-error-box" class="alert-box alert-error hidden"></div>
+      <div id="auth-cloud-status" class="form-hint" style="margin: 0 0 12px; text-align: center;"></div>
+      <div style="text-align: center; margin-bottom: 10px;">
+        <button type="button" id="auth-reconnect-btn" class="btn btn-soft btn-sm hidden">ลองเชื่อมต่อฐานข้อมูลใหม่</button>
+      </div>
 
       <!-- ฟอร์มเข้าสู่ระบบนักศึกษา -->
       <form id="student-login-form" novalidate>
@@ -194,6 +198,8 @@
                 style="background: rgba(255,255,255,0.2); padding: 2px 8px; border-radius: 999px; font-size: 0.76rem; font-weight: 600;"></span>
               <span id="stu-realtime-badge"
                 style="background: rgba(16, 185, 129, 0.28); border: 1px solid rgba(167, 243, 208, 0.45); color: #ecfdf5; padding: 2px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 600;">● อัปเดตอัตโนมัติ</span>
+              <button type="button" id="stu-sync-btn"
+                style="background: rgba(255,255,255,0.22); border: 1px solid rgba(255,255,255,0.36); color: #ffffff; padding: 2px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; cursor: pointer;">↻ ซิงก์ข้อมูล</button>
             </div>
           </div>
           <div
@@ -220,6 +226,9 @@
           </div>
         </div>
       </section>
+
+      <!-- แถบแจ้งเตือนการเชื่อมต่อฐานข้อมูลกลาง -->
+      <div id="stu-cloud-warning" class="alert-box alert-error hidden" style="margin-bottom: 18px;"></div>
 
       <!-- แถบแจ้งเตือนสถานะแบน (กรณีบัญชีถูกแบนจากการสมัครกิจกรรม) -->
       <div id="stu-ban-banner" class="alert-box alert-error hidden" style="margin-bottom: 18px;"></div>
@@ -448,10 +457,10 @@
     </div>
   </div>
 
-  <script src="js/config.js?v=20261209b"></script>
-  <script src="js/store.js?v=20261209b"></script>
-  <script src="js/calendar.js?v=20261209b"></script>
-  <script src="js/student.js?v=20261209b"></script>
+  <script src="js/config.js?v=20261209d"></script>
+  <script src="js/store.js?v=20261209d"></script>
+  <script src="js/calendar.js?v=20261209d"></script>
+  <script src="js/student.js?v=20261209d"></script>
 </body>
 
 </html>
