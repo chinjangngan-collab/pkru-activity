@@ -581,7 +581,24 @@
       )
       .join(';');
 
-    return `${settingsSig}||${(db.students || []).length}:${studentsSig}||${(db.activities || []).length}:${actsSig}||${(db.records || []).length}:${recsSig}`;
+    const reqsSig = (db.profileRequests || [])
+      .slice()
+      .sort(byIdAsc)
+      .map((pq) =>
+        [
+          pq.id,
+          pq.studentId,
+          pq.requestedEmail || '',
+          pq.requestedStudentId || '',
+          pq.reason || '',
+          pq.status || '',
+          pq.adminNote || '',
+          pq.reviewedAt || ''
+        ].join('~')
+      )
+      .join(';');
+
+    return `${settingsSig}||${(db.students || []).length}:${studentsSig}||${(db.activities || []).length}:${actsSig}||${(db.records || []).length}:${recsSig}||${(db.profileRequests || []).length}:${reqsSig}`;
   }
 
   let supabaseSdkPromise = null;
@@ -633,7 +650,8 @@
       },
       students: [],
       activities: [],
-      records: []
+      records: [],
+      profileRequests: []
     };
   }
 
@@ -966,6 +984,38 @@
       archived_term_label: r.archivedTermLabel || '',
       updated_by: r.updatedBy || 'student',
       created_at: r.createdAt || new Date().toISOString()
+    };
+  }
+
+  function mapRowToProfileRequest(row) {
+    return {
+      id: row.id,
+      studentId: row.student_id || '',
+      currentEmail: row.current_email || '',
+      currentStudentId: row.current_student_id || '',
+      requestedEmail: row.requested_email || '',
+      requestedStudentId: row.requested_student_id || '',
+      reason: row.reason || '',
+      status: row.status || 'pending',
+      adminNote: row.admin_note || '',
+      reviewedAt: row.reviewed_at || '',
+      createdAt: row.created_at || new Date().toISOString()
+    };
+  }
+
+  function mapProfileRequestToRow(pq) {
+    return {
+      id: pq.id,
+      student_id: pq.studentId,
+      current_email: pq.currentEmail || '',
+      current_student_id: pq.currentStudentId || '',
+      requested_email: pq.requestedEmail || '',
+      requested_student_id: pq.requestedStudentId || '',
+      reason: pq.reason || '',
+      status: pq.status || 'pending',
+      admin_note: pq.adminNote || '',
+      reviewed_at: pq.reviewedAt || '',
+      created_at: pq.createdAt || new Date().toISOString()
     };
   }
 
@@ -1446,7 +1496,8 @@
           .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, () => scheduleRealtimeRefresh())
           .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, (payload) => scheduleRealtimeRefresh(payload))
           .on('postgres_changes', { event: '*', schema: 'public', table: 'activities' }, () => scheduleRealtimeRefresh())
-          .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, () => scheduleRealtimeRefresh());
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'records' }, () => scheduleRealtimeRefresh())
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'profile_requests' }, () => scheduleRealtimeRefresh());
 
         this._supaChannel = channel;
         channel.subscribe((status) => {
@@ -1636,17 +1687,21 @@
         this._supaReq('app_settings?id=eq.main&select=*', { timeoutMs })
       ];
       if (!loginScreenOnly) {
+        const profReqQuery = this._clientRole === 'student' && this._activeStudentId
+          ? `profile_requests?student_id=eq.${encodeURIComponent(this._activeStudentId)}&select=*&order=created_at.desc`
+          : 'profile_requests?select=*&order=created_at.desc';
         reqs.push(
           this._supaFetchAll(stuQuery, { timeoutMs }),
           this._supaFetchAll('activities?select=*&order=date.asc,id.asc', { timeoutMs }),
-          this._supaFetchAll('records?select=*&order=created_at.desc,id.desc', { timeoutMs })
+          this._supaFetchAll('records?select=*&order=created_at.desc,id.desc', { timeoutMs }),
+          this._supaFetchAll(profReqQuery, { timeoutMs }).catch(() => [])
         );
         if (this._clientRole === 'student' && this._activeStudentId) {
           reqs.push(this._supaReq(`students?id=eq.${encodeURIComponent(this._activeStudentId)}&select=id,avatar`, { timeoutMs }));
         }
       }
 
-      const [settingsRows, studentRows, activityRows, recordRows, ownAvatarRows] = await Promise.all(reqs);
+      const [settingsRows, studentRows, activityRows, recordRows, profileRequestRows, ownAvatarRows] = await Promise.all(reqs);
 
       const seed = createSeedDatabase();
       let settings;
@@ -1727,8 +1782,9 @@
       });
       const activities = (Array.isArray(activityRows) ? activityRows : []).map(mapRowToActivity);
       const records = (Array.isArray(recordRows) ? recordRows : []).map(mapRowToRecord);
+      const profileRequests = (Array.isArray(profileRequestRows) ? profileRequestRows : []).map(mapRowToProfileRequest);
 
-      const db = { settings, students, activities, records };
+      const db = { settings, students, activities, records, profileRequests };
       syncExpiredBansInDb(db);
       const semDirty = syncSemesterMetadata(db);
       syncActivityCapacityStatuses(db);
@@ -2359,6 +2415,105 @@
       return student;
     }
 
+    async resetStudentPassword(input) {
+      if (this._initPromise) await this._initPromise;
+      const info = input || {};
+      const email = String(info.email || '').trim().toLowerCase();
+      const studentId = String(info.studentId || '').trim();
+      const phone = normalizePhoneNumber(info.phone);
+      const newPassword = String(info.newPassword || '');
+
+      if (!isUniversityEmail(email, this.getAllowedDomains())) {
+        const domainText = this.getAllowedDomains().map((d) => '@' + d).join(', ');
+        throw new Error(`กรุณากรอกอีเมลมหาวิทยาลัยให้ถูกต้อง (${domainText})`);
+      }
+      if (!studentId || studentId.length < 5) {
+        throw new Error('กรุณากรอกรหัสนักศึกษาให้ถูกต้อง');
+      }
+      if (!isValidPhoneNumber(phone)) {
+        throw new Error('กรุณากรอกเบอร์โทรศัพท์ที่ลงทะเบียนให้ถูกต้อง (เช่น 0812345678)');
+      }
+      if (newPassword.length < 6) {
+        throw new Error('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+      }
+
+      const newPasswordHash = sha256(newPassword);
+
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_reset_student_password', {
+              p_email: email,
+              p_student_id: studentId,
+              p_phone: phone,
+              p_new_password_hash: newPasswordHash
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่พบข้อมูลนักศึกษาที่ตรงกัน');
+            }
+            if (rpcRes && rpcRes.ok === true) {
+              if (this.db && Array.isArray(this.db.students)) {
+                const target = this.db.students.find((s) => s.email.toLowerCase() === email && s.studentId === studentId);
+                if (target) target.passwordHash = newPasswordHash;
+              }
+              return { ok: true };
+            }
+          } catch (rpcErr) {
+            if (rpcErr && rpcErr.code !== '42883' && rpcErr.code !== 'PGRST202') {
+              throw rpcErr;
+            }
+            const cleanEmail = email.replace(/[(),]/g, '');
+            const cleanId = studentId.replace(/[(),]/g, '');
+            const rows = await this._supaReq(
+              `students?email=eq.${encodeURIComponent(cleanEmail)}&student_id=eq.${encodeURIComponent(cleanId)}&select=id,email,student_id,phone&limit=1`
+            );
+            const match = Array.isArray(rows) ? rows[0] : null;
+            if (!match || !match.phone || normalizePhoneNumber(match.phone) !== phone) {
+              throw new Error('ไม่พบข้อมูลนักศึกษาที่อีเมล รหัสนักศึกษา และเบอร์โทรศัพท์ตรงกัน');
+            }
+            await this._supaReq(`students?id=eq.${encodeURIComponent(match.id)}`, {
+              method: 'PATCH',
+              body: { password_hash: newPasswordHash }
+            });
+            if (this.db && Array.isArray(this.db.students)) {
+              const target = this.db.students.find((s) => s.id === match.id);
+              if (target) target.passwordHash = newPasswordHash;
+            }
+            return { ok: true };
+          }
+        }
+
+        if (this._clientRole === 'student' && this.isCloudOffline()) {
+          throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
+        }
+
+        if (this.useServer) {
+          await this._api('POST', '/api/student/reset-password', {
+            email,
+            studentId,
+            phone,
+            newPasswordHash
+          });
+          return { ok: true };
+        }
+
+        const db = this._readLocal();
+        const target = (db.students || []).find(
+          (s) =>
+            String(s.email || '').trim().toLowerCase() === email &&
+            String(s.studentId || '').trim() === studentId &&
+            s.phone &&
+            normalizePhoneNumber(s.phone) === phone
+        );
+        if (!target) {
+          throw new Error('ไม่พบข้อมูลนักศึกษาที่อีเมล รหัสนักศึกษา และเบอร์โทรศัพท์ตรงกัน');
+        }
+        target.passwordHash = newPasswordHash;
+        this._writeLocal(db);
+        return { ok: true };
+      });
+    }
+
     async updateStudentProfile(studentInternalId, updates) {
       if (this._initPromise) await this._initPromise;
       const fullName = String(updates.fullName || '').trim();
@@ -2431,10 +2586,285 @@
           faculty,
           major,
           year: year || db.students[idx].year,
-          avatar
+          avatar: avatar || db.students[idx].avatar || ''
         };
         this._writeLocal(db);
         return db.students[idx];
+      });
+    }
+
+    async submitProfileChangeRequest(studentInternalId, input) {
+      if (this._initPromise) await this._initPromise;
+      const info = input || {};
+      const reason = String(info.reason || '').trim();
+      const rawEmail = String(info.requestedEmail || '').trim().toLowerCase();
+      const rawStuId = String(info.requestedStudentId || '').trim();
+
+      if (!reason) {
+        throw new Error('กรุณาระบุเหตุผลในการขอแก้ไขข้อมูล (บังคับกรอก)');
+      }
+
+      const curStu = (this.db && Array.isArray(this.db.students) ? this.db.students : []).find((s) => s.id === studentInternalId);
+      if (!curStu) {
+        throw new Error('ไม่พบข้อมูลนักศึกษา');
+      }
+
+      const requestedEmail = rawEmail || curStu.email.toLowerCase();
+      const requestedStudentId = rawStuId || curStu.studentId;
+
+      if (!isUniversityEmail(requestedEmail, this.getAllowedDomains())) {
+        const domainText = this.getAllowedDomains().map((d) => '@' + d).join(', ');
+        throw new Error(`บังคับใช้อีเมลมหาวิทยาลัยเท่านั้น (${domainText})`);
+      }
+      if (!requestedStudentId || requestedStudentId.length < 5) {
+        throw new Error('กรุณากรอกรหัสนักศึกษาให้ถูกต้อง (อย่างน้อย 5 ตัวอักษร)');
+      }
+      if (requestedEmail === curStu.email.toLowerCase() && requestedStudentId === curStu.studentId) {
+        throw new Error('กรุณาระบุอีเมลมหาวิทยาลัยหรือรหัสนักศึกษาใหม่ที่แตกต่างจากเดิมอย่างน้อย 1 รายการ');
+      }
+
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          const reqId = generateId('preq');
+          try {
+            const rpcRes = await this._supaRpc('pkru_submit_profile_request', {
+              p_req_id: reqId,
+              p_student_id: studentInternalId,
+              p_requested_email: requestedEmail,
+              p_requested_student_id: requestedStudentId,
+              p_reason: reason
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่สามารถส่งคำขอแก้ไขข้อมูลได้');
+            }
+            if (rpcRes && rpcRes.ok === true) {
+              await this._supaFetchDb();
+              return (this.db.profileRequests || []).find((pq) => pq.id === reqId) || { id: reqId, status: 'pending' };
+            }
+          } catch (rpcErr) {
+            if (rpcErr && rpcErr.code !== '42883' && rpcErr.code !== 'PGRST202') {
+              throw rpcErr;
+            }
+            const cleanQEmail = requestedEmail.replace(/[(),]/g, '');
+            const cleanQId = requestedStudentId.replace(/[(),]/g, '');
+            const dupRows = await this._supaReq(
+              `students?or=(email.eq.${encodeURIComponent(cleanQEmail)},student_id.eq.${encodeURIComponent(cleanQId)})&select=id,email,student_id&limit=10`
+            );
+            const dups = (Array.isArray(dupRows) ? dupRows : []).filter((r) => r.id !== studentInternalId);
+            if (dups.some((r) => String(r.email || '').toLowerCase() === requestedEmail)) {
+              throw new Error('อีเมลมหาวิทยาลัยใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+            }
+            if (dups.some((r) => String(r.student_id || '') === requestedStudentId)) {
+              throw new Error('รหัสนักศึกษาใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+            }
+            const pendingExisting = await this._supaReq(
+              `profile_requests?student_id=eq.${encodeURIComponent(studentInternalId)}&status=eq.pending&select=id&limit=1`
+            ).catch((e) => {
+              if (e && (e.code === 'PGRST205' || /profile_requests/i.test(String(e.message || '')))) {
+                throw new Error('กรุณารันไฟล์ supabase-setup.sql ล่าสุดใน Supabase SQL Editor เพื่อเปิดใช้งานระบบคำขอแก้ไขข้อมูล');
+              }
+              throw e;
+            });
+            if (Array.isArray(pendingExisting) && pendingExisting.length) {
+              throw new Error('คุณมีคำขอแก้ไขข้อมูลที่รอแอดมินพิจารณาอยู่แล้ว');
+            }
+            const reqObj = {
+              id: reqId,
+              studentId: studentInternalId,
+              currentEmail: curStu.email,
+              currentStudentId: curStu.studentId,
+              requestedEmail,
+              requestedStudentId,
+              reason,
+              status: 'pending',
+              adminNote: '',
+              reviewedAt: '',
+              createdAt: new Date().toISOString()
+            };
+            await this._supaReq('profile_requests', {
+              method: 'POST',
+              prefer: 'return=representation',
+              body: mapProfileRequestToRow(reqObj)
+            });
+            await this._supaFetchDb();
+            return reqObj;
+          }
+        }
+
+        if (this._clientRole === 'student' && this.isCloudOffline()) {
+          throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
+        }
+
+        if (this.useServer) {
+          const res = await this._api('POST', '/api/student/profile-request', {
+            studentId: studentInternalId,
+            requestedEmail,
+            requestedStudentId,
+            reason
+          });
+          return res.request;
+        }
+
+        const db = this._readLocal();
+        if (!Array.isArray(db.profileRequests)) db.profileRequests = [];
+        if (db.profileRequests.some((pq) => pq.studentId === studentInternalId && pq.status === 'pending')) {
+          throw new Error('คุณมีคำขอแก้ไขข้อมูลที่รอแอดมินพิจารณาอยู่แล้ว');
+        }
+        const otherStudents = (db.students || []).filter((s) => s.id !== studentInternalId);
+        if (requestedEmail !== curStu.email.toLowerCase() && otherStudents.some((s) => s.email.toLowerCase() === requestedEmail)) {
+          throw new Error('อีเมลมหาวิทยาลัยใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+        }
+        if (requestedStudentId !== curStu.studentId && otherStudents.some((s) => s.studentId === requestedStudentId)) {
+          throw new Error('รหัสนักศึกษาใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+        }
+        const reqObj = {
+          id: generateId('preq'),
+          studentId: studentInternalId,
+          currentEmail: curStu.email,
+          currentStudentId: curStu.studentId,
+          requestedEmail,
+          requestedStudentId,
+          reason,
+          status: 'pending',
+          adminNote: '',
+          reviewedAt: '',
+          createdAt: new Date().toISOString()
+        };
+        db.profileRequests.unshift(reqObj);
+        this._writeLocal(db);
+        return reqObj;
+      });
+    }
+
+    async cancelProfileChangeRequest(studentInternalId, requestId) {
+      if (this._initPromise) await this._initPromise;
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          await this._supaReq(
+            `profile_requests?id=eq.${encodeURIComponent(requestId)}&student_id=eq.${encodeURIComponent(studentInternalId)}&status=eq.pending`,
+            { method: 'DELETE' }
+          );
+          await this._supaFetchDb();
+          return;
+        }
+        if (this._clientRole === 'student' && this.isCloudOffline()) {
+          throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
+        }
+        if (this.useServer) {
+          await this._api('POST', '/api/student/profile-request/cancel', {
+            studentId: studentInternalId,
+            requestId
+          });
+          return;
+        }
+        const db = this._readLocal();
+        db.profileRequests = (db.profileRequests || []).filter(
+          (pq) => !(pq.id === requestId && pq.studentId === studentInternalId && pq.status === 'pending')
+        );
+        this._writeLocal(db);
+      });
+    }
+
+    async reviewProfileChangeRequest(requestId, decision, adminNote) {
+      if (this._initPromise) await this._initPromise;
+      const dec = decision === 'approved' ? 'approved' : (decision === 'rejected' ? 'rejected' : '');
+      if (!dec) throw new Error('ผลการพิจารณาไม่ถูกต้อง');
+      const note = String(adminNote || '').trim();
+
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_review_profile_request', {
+              p_req_id: requestId,
+              p_decision: dec,
+              p_admin_note: note
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'ไม่สามารถพิจารณาคำขอได้');
+            }
+            if (rpcRes && rpcRes.ok === true) {
+              await this._supaFetchDb();
+              return;
+            }
+          } catch (rpcErr) {
+            if (rpcErr && rpcErr.code !== '42883' && rpcErr.code !== 'PGRST202') {
+              throw rpcErr;
+            }
+            const reqRows = await this._supaReq(`profile_requests?id=eq.${encodeURIComponent(requestId)}&select=*&limit=1`);
+            if (!Array.isArray(reqRows) || !reqRows.length) throw new Error('ไม่พบคำขอแก้ไขข้อมูลนี้');
+            const pq = mapRowToProfileRequest(reqRows[0]);
+            if (pq.status !== 'pending') throw new Error('คำขอนี้ถูกพิจารณาไปแล้ว');
+            if (dec === 'approved') {
+              const newEmail = (pq.requestedEmail || pq.currentEmail).toLowerCase();
+              const newStuId = pq.requestedStudentId || pq.currentStudentId;
+              const dupRows = await this._supaReq(
+                `students?or=(email.eq.${encodeURIComponent(newEmail.replace(/[(),]/g, ''))},student_id.eq.${encodeURIComponent(newStuId.replace(/[(),]/g, ''))})&select=id,email,student_id&limit=10`
+              );
+              const dups = (Array.isArray(dupRows) ? dupRows : []).filter((r) => r.id !== pq.studentId);
+              if (dups.some((r) => String(r.email || '').toLowerCase() === newEmail)) {
+                throw new Error('อีเมลมหาวิทยาลัยใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+              }
+              if (dups.some((r) => String(r.student_id || '') === newStuId)) {
+                throw new Error('รหัสนักศึกษาใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+              }
+              await this._supaReq(`students?id=eq.${encodeURIComponent(pq.studentId)}`, {
+                method: 'PATCH',
+                body: { email: newEmail, student_id: newStuId }
+              });
+              await this._supaReq(`records?student_id=eq.${encodeURIComponent(pq.studentId)}`, {
+                method: 'PATCH',
+                body: { applicant_email: newEmail, applicant_student_id: newStuId }
+              }).catch(() => null);
+            }
+            await this._supaReq(`profile_requests?id=eq.${encodeURIComponent(requestId)}`, {
+              method: 'PATCH',
+              body: { status: dec, admin_note: note, reviewed_at: new Date().toISOString() }
+            });
+            await this._supaFetchDb();
+            return;
+          }
+        }
+
+        if (this.useServer) {
+          await this._api('POST', '/api/admin/profile-requests/review', {
+            requestId,
+            decision: dec,
+            adminNote: note
+          });
+          return;
+        }
+
+        const db = this._readLocal();
+        if (!Array.isArray(db.profileRequests)) db.profileRequests = [];
+        const pq = db.profileRequests.find((x) => x.id === requestId);
+        if (!pq) throw new Error('ไม่พบคำขอแก้ไขข้อมูลนี้');
+        if (pq.status !== 'pending') throw new Error('คำขอนี้ถูกพิจารณาไปแล้ว');
+
+        if (dec === 'approved') {
+          const stu = (db.students || []).find((s) => s.id === pq.studentId);
+          if (!stu) throw new Error('ไม่พบข้อมูลนักศึกษาเจ้าของคำขอ');
+          const newEmail = (pq.requestedEmail || stu.email).toLowerCase();
+          const newStuId = pq.requestedStudentId || stu.studentId;
+          const others = (db.students || []).filter((s) => s.id !== stu.id);
+          if (others.some((s) => s.email.toLowerCase() === newEmail)) {
+            throw new Error('อีเมลมหาวิทยาลัยใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+          }
+          if (others.some((s) => s.studentId === newStuId)) {
+            throw new Error('รหัสนักศึกษาใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+          }
+          stu.email = newEmail;
+          stu.studentId = newStuId;
+          (db.records || []).forEach((r) => {
+            if (r.studentId === stu.id) {
+              r.applicantEmail = newEmail;
+              r.applicantStudentId = newStuId;
+            }
+          });
+        }
+        pq.status = dec;
+        pq.adminNote = note;
+        pq.reviewedAt = new Date().toISOString();
+        this._writeLocal(db);
       });
     }
 
@@ -3862,6 +4292,44 @@
     }
   }
 
+  function printHtmlToPdf(iframeEl, html, docFilename) {
+    if (!iframeEl || typeof document === 'undefined') {
+      showToast('ไม่สามารถเปิดหน้าต่างพิมพ์ PDF ได้', 'error');
+      return false;
+    }
+    const prevTitle = document.title;
+    const printName = String(docFilename || 'report').replace(/[\\/:*?"<>|]+/g, '-');
+    document.title = printName;
+
+    const win = iframeEl.contentWindow;
+    const doc = iframeEl.contentDocument || (win && win.document);
+    if (!win || !doc) {
+      document.title = prevTitle;
+      showToast('ไม่สามารถเปิดหน้าต่างพิมพ์ PDF ได้', 'error');
+      return false;
+    }
+
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    setTimeout(() => {
+      try {
+        win.focus();
+        win.print();
+      } catch (_err) {
+        showToast('กรุณากด Ctrl+P หรือเลือกพิมพ์เพื่อบันทึกเป็น PDF', 'info');
+      } finally {
+        setTimeout(() => {
+          document.title = prevTitle;
+        }, 800);
+      }
+    }, 150);
+
+    showToast('เปิดหน้าต่างบันทึก PDF แล้ว — เลือกปลายทาง "Save as PDF / บันทึกเป็น PDF"', 'info');
+    return true;
+  }
+
   global.ActivityUtils = {
     escapeHtml,
     sha256,
@@ -3885,7 +4353,8 @@
     formatBanDurationText,
     getRecordStatusMeta,
     getStudentBanMessage,
-    showToast
+    showToast,
+    printHtmlToPdf
   };
 
   global.activityStore = new ActivityStore();

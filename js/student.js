@@ -8,6 +8,7 @@
   const CFG = window.APP_CONFIG;
   const U = window.ActivityUtils;
   const store = window.activityStore;
+  const DEFAULT_AVATAR_SVG = "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2040%2040'%3E%3Crect%20width='40'%20height='40'%20fill='%23dbeafe'/%3E%3Ccircle%20cx='20'%20cy='15'%20r='7'%20fill='%2360a5fa'/%3E%3Cpath%20d='M8%2036c0-6.6%205.4-11%2012-11s12%204.4%2012%2011'%20fill='%2360a5fa'/%3E%3C/svg%3E";
 
   let currentStudentId = null;
   let regAvatarDataUrl = '';
@@ -46,6 +47,17 @@
 
     loginIdentifier: document.getElementById('login-identifier'),
     loginPassword: document.getElementById('login-password'),
+    openForgotBtn: document.getElementById('open-forgot-password-btn'),
+    forgotModal: document.getElementById('forgot-password-modal'),
+    closeForgotBtn: document.getElementById('close-forgot-modal'),
+    cancelForgotBtn: document.getElementById('cancel-forgot-modal'),
+    forgotForm: document.getElementById('forgot-password-form'),
+    forgotErrorBox: document.getElementById('forgot-error-box'),
+    forgotEmail: document.getElementById('forgot-email'),
+    forgotStudentId: document.getElementById('forgot-student-id'),
+    forgotPhone: document.getElementById('forgot-phone'),
+    forgotNewPassword: document.getElementById('forgot-new-password'),
+    forgotConfirmPassword: document.getElementById('forgot-confirm-password'),
 
     navAvatar: document.getElementById('nav-student-avatar'),
     navName: document.getElementById('nav-student-name'),
@@ -78,6 +90,8 @@
     activitiesGrid: document.getElementById('stu-activities-grid'),
 
     historyStatus: document.getElementById('stu-history-status'),
+    btnExportHistoryPdf: document.getElementById('btn-stu-export-history-pdf'),
+    stuPdfIframe: document.getElementById('stu-pdf-print-iframe'),
     historyTbody: document.getElementById('stu-history-tbody'),
 
     logoutBtn: document.getElementById('student-logout-btn'),
@@ -96,6 +110,16 @@
     editMajor: document.getElementById('edit-major'),
     editYear: document.getElementById('edit-year'),
     editPhone: document.getElementById('edit-phone'),
+    profileRequestBox: document.getElementById('profile-request-box'),
+    profileRequestStatus: document.getElementById('profile-request-status'),
+    btnOpenProfileRequest: document.getElementById('btn-open-profile-request'),
+    profileRequestPanel: document.getElementById('profile-request-panel'),
+    profileRequestError: document.getElementById('profile-request-error'),
+    reqNewEmail: document.getElementById('req-new-email'),
+    reqNewStudentId: document.getElementById('req-new-student-id'),
+    reqChangeReason: document.getElementById('req-change-reason'),
+    btnCloseProfileRequest: document.getElementById('btn-close-profile-request'),
+    btnSubmitProfileRequest: document.getElementById('btn-submit-profile-request'),
 
     joinModal: document.getElementById('join-activity-modal'),
     closeJoinBtn: document.getElementById('close-join-modal'),
@@ -306,11 +330,11 @@
       els.semesterTag.textContent = '';
     }
 
-    els.navAvatar.src = student.avatar;
+    els.navAvatar.src = student.avatar || DEFAULT_AVATAR_SVG;
     els.navName.textContent = student.fullName;
     els.navId.textContent = `รหัส ${student.studentId}`;
 
-    els.heroAvatar.src = student.avatar;
+    els.heroAvatar.src = student.avatar || DEFAULT_AVATAR_SVG;
     els.heroName.textContent = student.fullName;
     els.heroEmail.textContent = student.email;
     els.heroId.textContent = `รหัสนักศึกษา ${student.studentId}`;
@@ -329,6 +353,11 @@
 
     renderActivitiesGrid(student);
     renderHistoryTable(student);
+    if (els.profileModal && !els.profileModal.classList.contains('hidden')) {
+      els.editEmail.value = student.email;
+      els.editStudentId.value = student.studentId;
+      renderProfileRequestSection(student);
+    }
     if (studentCalendar) {
       studentCalendar.render();
     }
@@ -433,6 +462,199 @@
       .join('');
   }
 
+  function buildStudentProofPdfHtml({ student, recordsList, singleRecord, filterLabel, settings }) {
+    const actMap = new Map((store.db && store.db.activities ? store.db.activities : []).map((a) => [a.id, a]));
+    const approvedList = recordsList.filter((r) => r.status === 'approved');
+    const approvedHours = U.roundHours(
+      approvedList.reduce((sum, r) => sum + (Number(r.hours) || 0), 0)
+    );
+    const currentTerm = (settings && settings.currentSemester) || 'ภาคเรียนปัจจุบัน';
+    const printedAt = U.formatDateTimeThai(new Date().toISOString());
+    const docSubtitle = singleRecord
+      ? `หลักฐานยืนยันการเข้าร่วมกิจกรรมเฉพาะรายการ (${U.escapeHtml(singleRecord.title || '-')})`
+      : `สรุปประวัติการเข้าร่วมกิจกรรม (${U.escapeHtml(filterLabel || 'ทุกสถานะ')})`;
+
+    const avatarHtml = student.avatar
+      ? `<img src="${U.escapeHtml(student.avatar)}" alt="รูปนักศึกษา" class="stu-photo" />`
+      : '';
+
+    const rowsHtml = recordsList
+      .map((r, idx) => {
+        const act = r.activityId ? actMap.get(r.activityId) : null;
+        const venueText = (act && act.location) ? act.location : '';
+        const timeText = (act && act.time) ? ` เวลา ${act.time} น.` : '';
+        const termText = U.getRecordTermLabel(r, settings);
+        const statusMeta = U.getRecordStatusMeta(r.status);
+        const statusColor = r.status === 'approved'
+          ? '#166534'
+          : (r.status === 'rejected' ? '#991b1b' : (r.status === 'registered' ? '#1d4ed8' : '#92400e'));
+        const detailLines = [
+          venueText ? `สถานที่: ${U.escapeHtml(venueText)}` : '',
+          termText ? `ภาคเรียน: ${U.escapeHtml(termText)}` : ''
+        ].filter(Boolean).join('<br>');
+
+        return `
+          <tr>
+            <td class="col-center">${idx + 1}</td>
+            <td>${U.escapeHtml(U.formatDateThai(r.date))}${timeText ? `<div class="sub">${U.escapeHtml(timeText)}</div>` : ''}</td>
+            <td>
+              <strong>${U.escapeHtml(r.title || '-')}</strong>
+              ${detailLines ? `<div class="sub">${detailLines}</div>` : ''}
+            </td>
+            <td>${U.escapeHtml(r.category || '-')}</td>
+            <td class="col-center"><strong>${U.escapeHtml(U.formatHours(r.hours || 0))}</strong></td>
+            <td class="col-center"><span class="status-pill" style="color:${statusColor};border-color:${statusColor};">${U.escapeHtml(statusMeta.label)}</span></td>
+            <td>${U.escapeHtml(r.note || '-')}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    return `<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<title>หลักฐานการเข้าร่วมกิจกรรม_${U.escapeHtml(student.studentId || '')}</title>
+<style>
+  @page { size: A4 portrait; margin: 14mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Sarabun', 'TH Sarabun New', 'Tahoma', 'Noto Sans Thai', sans-serif; color: #0f172a; margin: 0; font-size: 13px; line-height: 1.45; }
+  .header { border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .header h1 { margin: 0 0 3px; font-size: 18px; color: #0f172a; }
+  .header p { margin: 0; font-size: 12px; color: #475569; }
+  .doc-meta { text-align: right; font-size: 11.5px; color: #475569; white-space: nowrap; }
+  .stu-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 14px; background: #f8fafc; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; gap: 14px; }
+  .stu-main { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; }
+  .stu-photo { width: 58px; height: 58px; border-radius: 50%; object-fit: cover; border: 2px solid #cbd5e1; flex-shrink: 0; }
+  .stu-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3px 16px; width: 100%; font-size: 12.5px; }
+  .stu-grid .label { color: #64748b; }
+  .hours-box { text-align: center; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 8px; padding: 8px 14px; min-width: 130px; }
+  .hours-box .num { font-size: 20px; font-weight: 700; color: #1d4ed8; }
+  .hours-box .cap { font-size: 11px; color: #475569; }
+  .summary-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .sum-pill { border: 1px solid #e2e8f0; border-radius: 6px; padding: 5px 10px; font-size: 12px; background: #ffffff; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 7px; vertical-align: top; text-align: left; font-size: 12px; word-break: break-word; }
+  thead th { background: #e2e8f0; color: #0f172a; font-weight: 700; text-align: center; }
+  .col-center { text-align: center; white-space: nowrap; }
+  .sub { font-size: 11px; color: #64748b; margin-top: 2px; }
+  .status-pill { display: inline-block; border: 1px solid; border-radius: 999px; padding: 1px 7px; font-size: 11px; font-weight: 600; }
+  .cert-note { font-size: 12px; color: #334155; margin-bottom: 18px; padding: 8px 10px; border-left: 3px solid #2563eb; background: #f8fafc; }
+  .sign-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-top: 16px; page-break-inside: avoid; }
+  .sign-box { text-align: center; font-size: 12px; color: #334155; }
+  .sign-line { border-bottom: 1px dotted #475569; height: 34px; margin: 0 auto 6px; width: 78%; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>หลักฐานการเข้าร่วมกิจกรรมนักศึกษา</h1>
+      <p>ระบบเก็บชั่วโมงกิจกรรม กยศ และ ทุนการศึกษา • งานบริการและสวัสดิการนักศึกษา มหาวิทยาลัยราชภัฏภูเก็ต</p>
+      <p>${docSubtitle}</p>
+    </div>
+    <div class="doc-meta">
+      <div>ภาคเรียนปัจจุบัน: ${U.escapeHtml(currentTerm)}</div>
+      <div>วันที่พิมพ์เอกสาร: ${U.escapeHtml(printedAt)}</div>
+    </div>
+  </div>
+
+  <div class="stu-card">
+    <div class="stu-main">
+      ${avatarHtml}
+      <div class="stu-grid">
+        <div><span class="label">ชื่อ-นามสกุล:</span> <strong>${U.escapeHtml(student.fullName || '-')}</strong></div>
+        <div><span class="label">รหัสนักศึกษา:</span> <strong>${U.escapeHtml(student.studentId || '-')}</strong></div>
+        <div><span class="label">อีเมล:</span> ${U.escapeHtml(student.email || '-')}</div>
+        <div><span class="label">ชั้นปี:</span> ชั้นปีที่ ${U.escapeHtml(String(student.year || '-'))}</div>
+        <div><span class="label">คณะ:</span> ${U.escapeHtml(student.faculty || '-')}</div>
+        <div><span class="label">สาขาวิชา:</span> ${U.escapeHtml(student.major || '-')}</div>
+        ${student.phone ? `<div><span class="label">โทรศัพท์:</span> ${U.escapeHtml(student.phone)}</div>` : ''}
+      </div>
+    </div>
+    <div class="hours-box">
+      <div class="cap">ชั่วโมงสะสมในระบบ</div>
+      <div class="num">${U.escapeHtml(U.formatHours(student.hours || 0))} ชม.</div>
+    </div>
+  </div>
+
+  <div class="summary-row">
+    <div class="sum-pill">จำนวนรายการในเอกสาร: <strong>${recordsList.length}</strong> รายการ</div>
+    <div class="sum-pill">เช็คชื่อจบงานแล้ว (ผ่าน): <strong>${approvedList.length}</strong> รายการ</div>
+    <div class="sum-pill">รวมชั่วโมงที่รับรองในเอกสารนี้: <strong>${U.escapeHtml(U.formatHours(approvedHours))}</strong> ชั่วโมง</div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width:36px;">ลำดับ</th>
+        <th style="width:94px;">วันที่จัด</th>
+        <th>ชื่อกิจกรรม / รายละเอียด</th>
+        <th style="width:110px;">หมวดหมู่</th>
+        <th style="width:52px;">ชั่วโมง</th>
+        <th style="width:105px;">สถานะ</th>
+        <th style="width:110px;">หมายเหตุ</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${rowsHtml}
+    </tbody>
+  </table>
+
+  <div class="cert-note">
+    เอกสารฉบับนี้พิมพ์จากระบบเก็บชั่วโมงกิจกรรม กยศ และ ทุนการศึกษา มหาวิทยาลัยราชภัฏภูเก็ต เพื่อใช้เป็นหลักฐานประกอบการยืนยันชั่วโมงกิจกรรมนักศึกษา
+  </div>
+
+  <div class="sign-grid">
+    <div class="sign-box">
+      <div class="sign-line"></div>
+      <div>(${U.escapeHtml(student.fullName || '........................................')})</div>
+      <div>นักศึกษาผู้เข้าร่วมกิจกรรม</div>
+    </div>
+    <div class="sign-box">
+      <div class="sign-line"></div>
+      <div>(....................................................)</div>
+      <div>เจ้าหน้าที่งานบริการและสวัสดิการนักศึกษา</div>
+    </div>
+  </div>
+</body>
+</html>`;
+  }
+
+  function exportStudentProofPdf(student, targetRecord) {
+    if (!student || !els.stuPdfIframe) return;
+    const statusFilter = els.historyStatus ? els.historyStatus.value : 'all';
+    const filterLabel = els.historyStatus && els.historyStatus.options && els.historyStatus.selectedIndex >= 0
+      ? els.historyStatus.options[els.historyStatus.selectedIndex].textContent.trim()
+      : 'ทุกสถานะ';
+
+    const recordsList = targetRecord
+      ? [targetRecord]
+      : (store.db.records || [])
+          .filter((r) => r.studentId === student.id)
+          .filter((r) => statusFilter === 'all' || r.status === statusFilter)
+          .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+    if (!recordsList.length) {
+      U.showToast('ยังไม่มีประวัติกิจกรรมในหมวดหมู่ที่เลือกสำหรับบันทึกเป็น PDF', 'error');
+      return;
+    }
+
+    const html = buildStudentProofPdfHtml({
+      student,
+      recordsList,
+      singleRecord: targetRecord || null,
+      filterLabel,
+      settings: (store.db && store.db.settings) || {}
+    });
+
+    const sidPart = student.studentId || 'student';
+    const docFilename = targetRecord
+      ? `หลักฐานกิจกรรม_${sidPart}_${targetRecord.date || U.todayIso()}`
+      : `หลักฐานการเข้าร่วมกิจกรรม_${sidPart}_${U.todayIso()}`;
+
+    U.printHtmlToPdf(els.stuPdfIframe, html, docFilename);
+  }
+
   function renderHistoryTable(student) {
     const statusFilter = els.historyStatus.value;
     const rows = (store.db.records || [])
@@ -461,9 +683,12 @@
           ? (hrs >= 0 ? 'color: var(--success-text); font-weight: 700;' : 'color: #dc2626; font-weight: 700;')
           : 'color: var(--text-muted);';
 
-        const manageHtml = r.status === 'pending'
-          ? `<button type="button" class="btn btn-danger-soft btn-sm" data-cancel-rec="${U.escapeHtml(r.id)}">ยกเลิก</button>`
-          : '<span class="cell-sub">-</span>';
+        let manageHtml = '<span class="cell-sub">-</span>';
+        if (r.status === 'pending') {
+          manageHtml = `<button type="button" class="btn btn-danger-soft btn-sm" data-cancel-rec="${U.escapeHtml(r.id)}">ยกเลิก</button>`;
+        } else if (r.status === 'approved') {
+          manageHtml = `<button type="button" class="btn btn-soft btn-sm" data-print-proof="${U.escapeHtml(r.id)}">หลักฐาน PDF</button>`;
+        }
 
         return `
           <tr>
@@ -504,11 +729,85 @@
     }
   }
 
+  function showProfileRequestError(msg) {
+    if (!els.profileRequestError) return;
+    if (!msg) {
+      els.profileRequestError.classList.add('hidden');
+      els.profileRequestError.textContent = '';
+      return;
+    }
+    els.profileRequestError.textContent = msg;
+    els.profileRequestError.classList.remove('hidden');
+  }
+
+  function getLatestProfileRequestForStudent(studentId) {
+    const all = (store.db && Array.isArray(store.db.profileRequests) ? store.db.profileRequests : [])
+      .filter((pq) => pq.studentId === studentId)
+      .slice()
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return all.find((pq) => pq.status === 'pending') || all[0] || null;
+  }
+
+  function renderProfileRequestSection(student) {
+    if (!els.profileRequestStatus || !els.btnOpenProfileRequest) return;
+    const latest = getLatestProfileRequestForStudent(student.id);
+    if (!latest) {
+      els.profileRequestStatus.classList.add('hidden');
+      els.profileRequestStatus.innerHTML = '';
+      els.btnOpenProfileRequest.classList.remove('hidden');
+      return;
+    }
+
+    const changeLines = [];
+    if (latest.requestedEmail && latest.requestedEmail.toLowerCase() !== String(latest.currentEmail || '').toLowerCase()) {
+      changeLines.push(`อีเมล: ${U.escapeHtml(latest.currentEmail)} &rarr; <strong>${U.escapeHtml(latest.requestedEmail)}</strong>`);
+    }
+    if (latest.requestedStudentId && latest.requestedStudentId !== latest.currentStudentId) {
+      changeLines.push(`รหัส: ${U.escapeHtml(latest.currentStudentId)} &rarr; <strong>${U.escapeHtml(latest.requestedStudentId)}</strong>`);
+    }
+    const changesText = changeLines.join(' • ') || `${U.escapeHtml(latest.requestedEmail)} • ${U.escapeHtml(latest.requestedStudentId)}`;
+
+    if (latest.status === 'pending') {
+      els.profileRequestStatus.innerHTML = `
+        <div class="alert-box" style="background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap;">
+          <div style="font-size: 0.85rem; line-height: 1.55;">
+            <div><strong>คำขอแก้ไขข้อมูล: รอแอดมินอนุมัติ</strong></div>
+            <div>${changesText}</div>
+            <div>เหตุผล: ${U.escapeHtml(latest.reason)}</div>
+          </div>
+          <button type="button" id="btn-cancel-profile-req-inline" data-cancel-profile-req="${U.escapeHtml(latest.id)}" class="btn btn-danger-soft btn-sm">ยกเลิกคำขอ</button>
+        </div>
+      `;
+      els.profileRequestStatus.classList.remove('hidden');
+      els.btnOpenProfileRequest.classList.add('hidden');
+      if (els.profileRequestPanel) els.profileRequestPanel.classList.add('hidden');
+    } else if (latest.status === 'approved') {
+      els.profileRequestStatus.innerHTML = `
+        <div class="alert-box" style="background: #ecfdf5; border: 1px solid #6ee7b7; color: #065f46; font-size: 0.85rem; line-height: 1.5;">
+          <div><strong>✓ คำขอแก้ไขข้อมูลล่าสุดได้รับการอนุมัติแล้ว</strong> (${changesText})</div>
+          ${latest.adminNote ? `<div>หมายเหตุจากแอดมิน: ${U.escapeHtml(latest.adminNote)}</div>` : ''}
+        </div>
+      `;
+      els.profileRequestStatus.classList.remove('hidden');
+      els.btnOpenProfileRequest.classList.remove('hidden');
+    } else {
+      els.profileRequestStatus.innerHTML = `
+        <div class="alert-box alert-error" style="font-size: 0.85rem; line-height: 1.5;">
+          <div><strong>คำขอแก้ไขข้อมูลล่าสุด: ไม่อนุมัติ</strong> (${changesText})</div>
+          <div>เหตุผลที่คุณระบุ: ${U.escapeHtml(latest.reason)}</div>
+          ${latest.adminNote ? `<div>เหตุผลจากแอดมิน: ${U.escapeHtml(latest.adminNote)}</div>` : ''}
+        </div>
+      `;
+      els.profileRequestStatus.classList.remove('hidden');
+      els.btnOpenProfileRequest.classList.remove('hidden');
+    }
+  }
+
   function openProfileModal() {
     const student = getCurrentStudent();
     if (!student) return;
-    editAvatarDataUrl = student.avatar;
-    els.editAvatarPreview.innerHTML = `<img src="${student.avatar}" alt="รูปโปรไฟล์">`;
+    editAvatarDataUrl = student.avatar || '';
+    els.editAvatarPreview.innerHTML = `<img src="${student.avatar || DEFAULT_AVATAR_SVG}" alt="รูปโปรไฟล์">`;
     els.editEmail.value = student.email;
     els.editStudentId.value = student.studentId;
     els.editFullname.value = student.fullName;
@@ -519,6 +818,15 @@
       els.editYear.value = student.year === '5' ? '4' : '1';
     }
     els.editPhone.value = student.phone || '';
+    if (els.reqNewEmail) els.reqNewEmail.value = student.email;
+    if (els.reqNewStudentId) els.reqNewStudentId.value = student.studentId;
+    if (els.reqChangeReason) {
+      els.reqChangeReason.value = '';
+      els.reqChangeReason.classList.remove('is-invalid');
+    }
+    showProfileRequestError('');
+    if (els.profileRequestPanel) els.profileRequestPanel.classList.add('hidden');
+    renderProfileRequestSection(student);
     els.profileModal.classList.remove('hidden');
   }
 
@@ -703,6 +1011,8 @@
 
     els.regEmail.addEventListener('input', validateRegEmailLive);
 
+    els.regEmail.addEventListener('input', validateRegEmailLive);
+
     // อัปโหลดรูปโปรไฟล์ (บังคับตอนลงทะเบียน)
     els.regAvatarBtn.addEventListener('click', () => els.regAvatarInput.click());
     els.regAvatarPreview.addEventListener('click', () => els.regAvatarInput.click());
@@ -822,6 +1132,73 @@
       }
     });
 
+    // ลืมรหัสผ่าน / ตั้งรหัสผ่านใหม่
+    const showForgotError = (msg) => {
+      if (!els.forgotErrorBox) return;
+      if (!msg) {
+        els.forgotErrorBox.classList.add('hidden');
+        els.forgotErrorBox.textContent = '';
+        return;
+      }
+      els.forgotErrorBox.textContent = msg;
+      els.forgotErrorBox.classList.remove('hidden');
+    };
+    const closeForgotModal = () => {
+      if (els.forgotModal) els.forgotModal.classList.add('hidden');
+    };
+
+    if (els.openForgotBtn) {
+      els.openForgotBtn.addEventListener('click', () => {
+        showForgotError('');
+        if (els.forgotForm) els.forgotForm.reset();
+        const typedIdent = String((els.loginIdentifier && els.loginIdentifier.value) || '').trim();
+        if (typedIdent.includes('@') && els.forgotEmail) {
+          els.forgotEmail.value = typedIdent;
+        } else if (typedIdent && els.forgotStudentId) {
+          els.forgotStudentId.value = typedIdent;
+        }
+        if (els.forgotModal) els.forgotModal.classList.remove('hidden');
+      });
+    }
+    if (els.closeForgotBtn) els.closeForgotBtn.addEventListener('click', closeForgotModal);
+    if (els.cancelForgotBtn) els.cancelForgotBtn.addEventListener('click', closeForgotModal);
+
+    if (els.forgotForm) {
+      els.forgotForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        showForgotError('');
+        const newPw = els.forgotNewPassword.value;
+        const confirmPw = els.forgotConfirmPassword.value;
+        if (newPw !== confirmPw) {
+          showForgotError('รหัสผ่านใหม่และยืนยันรหัสผ่านไม่ตรงกัน');
+          els.forgotConfirmPassword.focus();
+          return;
+        }
+        const submitBtn = document.getElementById('forgot-submit-btn');
+        if (submitBtn) submitBtn.disabled = true;
+        try {
+          const resetEmail = String(els.forgotEmail.value || '').trim().toLowerCase();
+          await store.resetStudentPassword({
+            email: resetEmail,
+            studentId: els.forgotStudentId.value,
+            phone: els.forgotPhone.value,
+            newPassword: newPw
+          });
+          closeForgotModal();
+          if (els.loginIdentifier) els.loginIdentifier.value = resetEmail;
+          if (els.loginPassword) {
+            els.loginPassword.value = '';
+            els.loginPassword.focus();
+          }
+          U.showToast('ตั้งรหัสผ่านใหม่เรียบร้อยแล้ว สามารถเข้าสู่ระบบได้ทันที', 'success');
+        } catch (err) {
+          showForgotError((err && err.message) || 'ไม่สามารถตั้งรหัสผ่านใหม่ได้');
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      });
+    }
+
     els.logoutBtn.addEventListener('click', () => {
       currentStudentId = null;
       store.setClientContext({ role: 'student', studentId: null });
@@ -851,8 +1228,25 @@
       if (s) renderHistoryTable(s);
     });
 
+    if (els.btnExportHistoryPdf) {
+      els.btnExportHistoryPdf.addEventListener('click', () => {
+        const s = getCurrentStudent();
+        if (s) exportStudentProofPdf(s, null);
+      });
+    }
+
     // คลิกเข้าร่วมหรือยกเลิกกิจกรรม (Delegation)
     document.addEventListener('click', async (e) => {
+      const printProofBtn = e.target.closest('[data-print-proof]');
+      if (printProofBtn) {
+        const student = getCurrentStudent();
+        if (!student) return;
+        const recId = printProofBtn.getAttribute('data-print-proof');
+        const rec = (store.db.records || []).find((r) => r.id === recId && r.studentId === student.id);
+        if (rec) exportStudentProofPdf(student, rec);
+        return;
+      }
+
       const bannedBtn = e.target.closest('[data-banned-join-notice]');
       if (bannedBtn) {
         const student = getCurrentStudent();
@@ -971,6 +1365,10 @@
       e.preventDefault();
       const student = getCurrentStudent();
       if (!student) return;
+      if (!U.isValidProfileImage(editAvatarDataUrl)) {
+        U.showToast('กรุณาเลือกรูปโปรไฟล์ก่อนบันทึก', 'error');
+        return;
+      }
       const submitBtn = els.editProfileForm.querySelector('button[type="submit"]');
       if (submitBtn && submitBtn.disabled) return;
       if (submitBtn) submitBtn.disabled = true;
@@ -992,6 +1390,78 @@
         if (submitBtn) submitBtn.disabled = false;
       }
     });
+
+    // ส่งคำขออนุญาตแก้ไขอีเมลมหาวิทยาลัย / รหัสนักศึกษา (บังคับบอกเหตุผล)
+    if (els.btnOpenProfileRequest) {
+      els.btnOpenProfileRequest.addEventListener('click', () => {
+        const student = getCurrentStudent();
+        if (!student || !els.profileRequestPanel) return;
+        showProfileRequestError('');
+        els.reqNewEmail.value = student.email;
+        els.reqNewStudentId.value = student.studentId;
+        els.reqChangeReason.value = '';
+        els.reqChangeReason.classList.remove('is-invalid');
+        els.profileRequestPanel.classList.remove('hidden');
+        els.reqChangeReason.focus();
+      });
+    }
+
+    if (els.btnCloseProfileRequest) {
+      els.btnCloseProfileRequest.addEventListener('click', () => {
+        showProfileRequestError('');
+        if (els.profileRequestPanel) els.profileRequestPanel.classList.add('hidden');
+      });
+    }
+
+    if (els.btnSubmitProfileRequest) {
+      els.btnSubmitProfileRequest.addEventListener('click', async () => {
+        const student = getCurrentStudent();
+        if (!student) return;
+        showProfileRequestError('');
+        const reason = String(els.reqChangeReason.value || '').trim();
+        if (!reason) {
+          els.reqChangeReason.classList.add('is-invalid');
+          showProfileRequestError('กรุณาระบุเหตุผลในการขอแก้ไขข้อมูล (บังคับกรอก)');
+          els.reqChangeReason.focus();
+          return;
+        }
+        els.reqChangeReason.classList.remove('is-invalid');
+        els.btnSubmitProfileRequest.disabled = true;
+        try {
+          await store.submitProfileChangeRequest(student.id, {
+            requestedEmail: els.reqNewEmail.value,
+            requestedStudentId: els.reqNewStudentId.value,
+            reason
+          });
+          if (els.profileRequestPanel) els.profileRequestPanel.classList.add('hidden');
+          renderProfileRequestSection(student);
+          U.showToast('ส่งคำขออนุญาตแก้ไขข้อมูลไปยังแอดมินเรียบร้อยแล้ว', 'success');
+        } catch (err) {
+          showProfileRequestError(err.message || 'ไม่สามารถส่งคำขอได้');
+        } finally {
+          els.btnSubmitProfileRequest.disabled = false;
+        }
+      });
+    }
+
+    if (els.profileRequestStatus) {
+      els.profileRequestStatus.addEventListener('click', async (e) => {
+        const cancelBtn = e.target.closest('[data-cancel-profile-req]');
+        if (!cancelBtn) return;
+        const student = getCurrentStudent();
+        if (!student) return;
+        cancelBtn.disabled = true;
+        try {
+          await store.cancelProfileChangeRequest(student.id, cancelBtn.dataset.cancelProfileReq);
+          renderProfileRequestSection(student);
+          U.showToast('ยกเลิกคำขอแก้ไขข้อมูลแล้ว', 'info');
+        } catch (err) {
+          await handleStudentActionError(err);
+        } finally {
+          cancelBtn.disabled = false;
+        }
+      });
+    }
 
     const handleManualSync = async (btn) => {
       if (btn && btn.disabled) return;

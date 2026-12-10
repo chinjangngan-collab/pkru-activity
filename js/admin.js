@@ -8,11 +8,12 @@
   const CFG = window.APP_CONFIG;
   const U = window.ActivityUtils;
   const store = window.activityStore;
-  const SAFE_AVATAR = "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2040%2040'%3E%3Crect%20width='40'%20height='40'%20fill='%23dbeafe'/%3E%3C/svg%3E";
+  const SAFE_AVATAR = "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2040%2040'%3E%3Crect%20width='40'%20height='40'%20fill='%23dbeafe'/%3E%3Ccircle%20cx='20'%20cy='15'%20r='7'%20fill='%2360a5fa'/%3E%3Cpath%20d='M8%2036c0-6.6%205.4-11%2012-11s12%204.4%2012%2011'%20fill='%2360a5fa'/%3E%3C/svg%3E";
 
   let currentAdmin = null;
   let activeSection = 'overview';
   let activeParticipantsActivityId = null;
+  let activeExportActivityId = null;
   let activeStudentHoursId = null;
   let adminCalendar = null;
 
@@ -29,6 +30,7 @@
     mobileMenuBtn: document.getElementById('mobile-menu-btn'),
     sidebarLinks: document.querySelectorAll('[data-admin-sec]'),
     sidebarPendingBadge: document.getElementById('sidebar-pending-badge'),
+    sidebarRequestsBadge: document.getElementById('sidebar-requests-badge'),
     sidebarBannedBadge: document.getElementById('sidebar-banned-badge'),
     sidebarAdminName: document.getElementById('sidebar-admin-name'),
     sidebarStorageMode: document.getElementById('sidebar-storage-mode'),
@@ -88,6 +90,16 @@
     btnRejectSelectedParticipants: document.getElementById('btn-reject-selected-participants'),
     btnApproveAllParticipants: document.getElementById('btn-approve-all-participants'),
     btnCompleteAllParticipants: document.getElementById('btn-complete-all-participants'),
+    btnExportParticipantsFile: document.getElementById('btn-export-participants-file'),
+
+    exportParticipantsModal: document.getElementById('export-participants-modal'),
+    exportActSummary: document.getElementById('export-act-summary'),
+    exportStatusScope: document.getElementById('export-status-scope'),
+    exportMatchCount: document.getElementById('export-match-count'),
+    exportFileFormat: document.getElementById('export-file-format'),
+    exportPdfOptionsWrap: document.getElementById('export-pdf-options-wrap'),
+    exportIncludeSignature: document.getElementById('export-include-signature'),
+    btnConfirmExportParticipants: document.getElementById('btn-confirm-export-participants'),
 
     // 2. ชั่วโมงที่ได้รับ
     btnOpenAwardHours: document.getElementById('btn-open-award-hours'),
@@ -115,6 +127,7 @@
     stuPanelButtons: document.querySelectorAll('[data-stu-panel]'),
     stuPanelEdit: document.getElementById('stu-panel-edit'),
     stuPanelBlacklist: document.getElementById('stu-panel-blacklist'),
+    stuPanelRequests: document.getElementById('stu-panel-requests'),
     stuSearch: document.getElementById('adm-stu-search'),
     stuFacultyFilter: document.getElementById('adm-stu-faculty'),
     stuActiveCount: document.getElementById('stu-active-count'),
@@ -122,6 +135,19 @@
     blacklistSearch: document.getElementById('adm-blacklist-search'),
     stuBlacklistCount: document.getElementById('stu-blacklist-count'),
     blacklistTbody: document.getElementById('adm-blacklist-tbody'),
+    stuRequestsCount: document.getElementById('stu-requests-count'),
+    admReqStatusFilter: document.getElementById('adm-req-status-filter'),
+    admRequestsTbody: document.getElementById('adm-requests-tbody'),
+    reviewProfileReqModal: document.getElementById('review-profile-req-modal'),
+    reviewReqForm: document.getElementById('review-profile-req-form'),
+    reviewReqTitle: document.getElementById('review-req-title'),
+    reviewReqId: document.getElementById('review-req-id'),
+    reviewReqDecision: document.getElementById('review-req-decision'),
+    reviewReqSummary: document.getElementById('review-req-summary'),
+    reviewReqAdminNote: document.getElementById('review-req-admin-note'),
+    btnConfirmReviewReq: document.getElementById('btn-confirm-review-req'),
+    btnExportStudentsXlsx: document.getElementById('btn-export-students-xlsx'),
+    btnExportStudentsPdf: document.getElementById('btn-export-students-pdf'),
     btnExportCsv: document.getElementById('btn-export-csv'),
 
     // 4. ตรวจสอบประวัติเข้ากิจกรรม
@@ -130,6 +156,8 @@
     histSearch: document.getElementById('adm-hist-search'),
     histActivity: document.getElementById('adm-hist-activity'),
     btnHistSearch: document.getElementById('btn-hist-search'),
+    btnExportHistoryXlsx: document.getElementById('btn-export-history-xlsx'),
+    btnExportHistoryPdf: document.getElementById('btn-export-history-pdf'),
     btnExportHistoryCsv: document.getElementById('btn-export-history-csv'),
     historyTbody: document.getElementById('adm-history-tbody'),
 
@@ -285,6 +313,16 @@
       els.sidebarPendingBadge.classList.remove('hidden');
     } else {
       els.sidebarPendingBadge.classList.add('hidden');
+    }
+
+    const pendingProfileReqCount = (store.db.profileRequests || []).filter((pq) => pq.status === 'pending').length;
+    if (els.sidebarRequestsBadge) {
+      if (pendingProfileReqCount > 0) {
+        els.sidebarRequestsBadge.textContent = String(pendingProfileReqCount);
+        els.sidebarRequestsBadge.classList.remove('hidden');
+      } else {
+        els.sidebarRequestsBadge.classList.add('hidden');
+      }
     }
 
     const bannedCount = (store.db.students || []).filter((s) => s.isBanned).length;
@@ -488,6 +526,7 @@
             <td>
               <div class="row-actions">
                 <button type="button" class="btn btn-soft btn-sm" data-view-participants="${U.escapeHtml(a.id)}">ผู้สมัคร / เช็คชื่อ (${joined.length})</button>
+                <button type="button" class="btn btn-primary btn-sm" data-export-participants="${U.escapeHtml(a.id)}">บันทึกรายชื่อ (Excel / PDF)</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-edit-activity="${U.escapeHtml(a.id)}">แก้ไข</button>
                 <button type="button" class="btn btn-danger-soft btn-sm" data-delete-activity="${U.escapeHtml(a.id)}">ลบ</button>
               </div>
@@ -712,6 +751,101 @@
         })
         .join('');
     }
+
+    renderProfileRequestsTable();
+  }
+
+  function renderProfileRequestsTable() {
+    if (!els.admRequestsTbody) return;
+    const allReqs = (store.db.profileRequests || []).slice().sort((a, b) => {
+      if (a.status === 'pending' && b.status !== 'pending') return -1;
+      if (a.status !== 'pending' && b.status === 'pending') return 1;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+    const pendingCnt = allReqs.filter((pq) => pq.status === 'pending').length;
+    if (els.stuRequestsCount) {
+      els.stuRequestsCount.textContent = String(pendingCnt);
+    }
+
+    const statusFilter = (els.admReqStatusFilter && els.admReqStatusFilter.value) || 'all';
+    const filtered = allReqs.filter((pq) => statusFilter === 'all' || pq.status === statusFilter);
+
+    if (!filtered.length) {
+      els.admRequestsTbody.innerHTML = `
+        <tr><td colspan="5" style="text-align: center; padding: 30px; color: var(--text-muted);">
+          ยังไม่มีคำขอแก้ไขข้อมูลนักศึกษา
+        </td></tr>
+      `;
+      return;
+    }
+
+    els.admRequestsTbody.innerHTML = filtered
+      .map((pq) => {
+        const stu = getStudentById(pq.studentId);
+        const curEmail = pq.currentEmail || (stu ? stu.email : '-');
+        const curStuId = pq.currentStudentId || (stu ? stu.studentId : '-');
+        const emailChanged = pq.requestedEmail && pq.requestedEmail.toLowerCase() !== String(curEmail).toLowerCase();
+        const idChanged = pq.requestedStudentId && pq.requestedStudentId !== curStuId;
+
+        let statusBadge = '<span class="badge badge-warning">รออนุมัติ</span>';
+        if (pq.status === 'approved') statusBadge = '<span class="badge badge-success">✓ อนุมัติแล้ว</span>';
+        if (pq.status === 'rejected') statusBadge = '<span class="badge badge-danger">ไม่อนุมัติ</span>';
+
+        const actionHtml = pq.status === 'pending'
+          ? `<div class="row-actions">
+              <button type="button" class="btn btn-success btn-sm" data-review-profile-req="${U.escapeHtml(pq.id)}" data-decision="approved">อนุมัติ</button>
+              <button type="button" class="btn btn-danger-soft btn-sm" data-review-profile-req="${U.escapeHtml(pq.id)}" data-decision="rejected">ไม่อนุมัติ</button>
+            </div>`
+          : `<span class="cell-sub">${pq.reviewedAt ? U.formatDateTimeThai(pq.reviewedAt) : '-'}</span>`;
+
+        return `
+          <tr>
+            <td>
+              <div class="student-cell">
+                <img src="${(stu && stu.avatar) || SAFE_AVATAR}" alt="">
+                <div>
+                  <div class="cell-title">${U.escapeHtml(stu ? stu.fullName : 'ไม่พบนักศึกษา')}</div>
+                  <div class="cell-sub">รหัสเดิม: ${U.escapeHtml(curStuId)} • อีเมลเดิม: ${U.escapeHtml(curEmail)}</div>
+                </div>
+              </div>
+            </td>
+            <td>
+              ${emailChanged ? `<div>อีเมลใหม่: <strong style="color: var(--blue-700);">${U.escapeHtml(pq.requestedEmail)}</strong></div>` : '<div class="cell-sub">อีเมล: (ไม่เปลี่ยน)</div>'}
+              ${idChanged ? `<div>รหัสใหม่: <strong style="color: var(--blue-700);">${U.escapeHtml(pq.requestedStudentId)}</strong></div>` : '<div class="cell-sub">รหัส: (ไม่เปลี่ยน)</div>'}
+            </td>
+            <td>
+              <div style="font-size: 0.9rem; white-space: pre-wrap;">${U.escapeHtml(pq.reason || '-')}</div>
+              <div class="cell-sub" style="margin-top: 4px;">ส่งเมื่อ: ${U.formatDateTimeThai(pq.createdAt)}</div>
+            </td>
+            <td>
+              ${statusBadge}
+              ${pq.adminNote ? `<div class="cell-sub" style="margin-top: 4px;">หมายเหตุ: ${U.escapeHtml(pq.adminNote)}</div>` : ''}
+            </td>
+            <td>${actionHtml}</td>
+          </tr>
+        `;
+      })
+      .join('');
+  }
+
+  function openReviewProfileReqModal(requestId, decision) {
+    const pq = (store.db.profileRequests || []).find((x) => x.id === requestId);
+    if (!pq || !els.reviewProfileReqModal) return;
+    const stu = getStudentById(pq.studentId);
+    const isApprove = decision === 'approved';
+    els.reviewReqId.value = pq.id;
+    els.reviewReqDecision.value = decision;
+    els.reviewReqTitle.textContent = isApprove ? 'ยืนยันอนุมัติแก้ไขข้อมูลนักศึกษา' : 'ไม่อนุมัติคำขอแก้ไขข้อมูลนักศึกษา';
+    els.btnConfirmReviewReq.textContent = isApprove ? 'อนุมัติและอัปเดตข้อมูลทันที' : 'ยืนยันไม่อนุมัติคำขอ';
+    els.btnConfirmReviewReq.className = isApprove ? 'btn btn-success' : 'btn btn-danger';
+    els.reviewReqSummary.innerHTML = `
+      <div><strong>นักศึกษา:</strong> ${U.escapeHtml(stu ? stu.fullName : '-')}</div>
+      <div><strong>อีเมล:</strong> ${U.escapeHtml(pq.currentEmail)} &rarr; <strong>${U.escapeHtml(pq.requestedEmail)}</strong></div>
+      <div><strong>รหัสนักศึกษา:</strong> ${U.escapeHtml(pq.currentStudentId)} &rarr; <strong>${U.escapeHtml(pq.requestedStudentId)}</strong></div>
+      <div style="margin-top: 6px;"><strong>เหตุผลจากนักศึกษา:</strong> ${U.escapeHtml(pq.reason)}</div>
+    `;
+    els.reviewReqAdminNote.value = '';
+    els.reviewProfileReqModal.classList.remove('hidden');
   }
 
   function getFilteredHistoryRecords() {
@@ -1154,7 +1288,7 @@
 
     els.stuHoursProfileBox.innerHTML = `
       <div class="student-cell">
-        <img src="${stu.avatar}" alt="" style="width: 56px; height: 56px;">
+        <img src="${stu.avatar || SAFE_AVATAR}" alt="" style="width: 56px; height: 56px;">
         <div>
           <div style="font-size: 1.05rem; font-weight: 700; color: var(--blue-950);">${U.escapeHtml(stu.fullName)}${renderBanBadge(stu)}</div>
           <div style="font-size: 0.85rem;">รหัส ${U.escapeHtml(stu.studentId)} • ${U.escapeHtml(stu.email)}${stu.phone ? ` • โทร ${U.escapeHtml(stu.phone)}` : ''}</div>
@@ -1312,7 +1446,7 @@
 
     els.banStuInfo.innerHTML = `
       <div class="student-cell">
-        <img src="${stu.avatar}" alt="">
+        <img src="${stu.avatar || SAFE_AVATAR}" alt="">
         <div>
           <div class="cell-title">${U.escapeHtml(stu.fullName)}</div>
           <div class="cell-sub">รหัส ${U.escapeHtml(stu.studentId)} • ${U.escapeHtml(stu.email)}</div>
@@ -1322,63 +1456,650 @@
     els.banStudentModal.classList.remove('hidden');
   }
 
+  function triggerBlobDownload(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
   function downloadCsv(lines, filename, successMsg) {
     const csvContent =
       '\uFEFF' +
       lines
         .map((row) =>
-          row.map((col) => `"${String(col || '').replace(/"/g, '""')}"`).join(',')
+          row.map((col) => `"${String(col === undefined || col === null ? '' : col).replace(/"/g, '""')}"`).join(',')
         )
         .join('\r\n');
 
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBlobDownload(new Blob([csvContent], { type: 'text/csv;charset=utf-8;' }), filename);
     U.showToast(successMsg, 'success');
   }
 
-  function exportStudentsCsv() {
-    const lines = [['รหัสนักศึกษา', 'ชื่อ-นามสกุล', 'อีเมลมหาวิทยาลัย', 'เบอร์โทรศัพท์', 'คณะ', 'สาขาวิชา', 'ชั้นปี', 'ชั่วโมง', 'สถานะบัญชี', 'ระยะเวลาแบน', 'วันหมดอายุแบน', 'เหตุผลการแบน']];
+  // สร้างไฟล์ Excel (.xlsx) มาตรฐาน Office Open XML ภายในเครื่อง (รองรับภาษาไทย UTF-8 สมบูรณ์)
+  function buildXlsxBlob(sheetName, headers, rows) {
+    const encoder = new TextEncoder();
+    const cleanXmlText = (val) =>
+      String(val === undefined || val === null ? '' : val).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+    const escXml = (str) =>
+      cleanXmlText(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+    const colRef = (idx) => {
+      let n = idx;
+      let s = '';
+      while (n >= 0) {
+        s = String.fromCharCode((n % 26) + 65) + s;
+        n = Math.floor(n / 26) - 1;
+      }
+      return s;
+    };
 
-    (store.db.students || []).forEach((s) => {
-      lines.push([
+    const safeSheetName = cleanXmlText(sheetName || 'Sheet1')
+      .replace(/[\\/?*\[\]:]/g, ' ')
+      .trim()
+      .slice(0, 31) || 'Sheet1';
+
+    const colWidths = headers.map((h, ci) => {
+      let maxLen = String(h || '').length;
+      rows.forEach((r) => {
+        const cell = r[ci];
+        const txt = cell && typeof cell === 'object' ? String(cell.value === undefined ? '' : cell.value) : String(cell === undefined || cell === null ? '' : cell);
+        maxLen = Math.max(maxLen, txt.length);
+      });
+      return Math.min(48, Math.max(11, Math.round(maxLen * 1.15) + 4));
+    });
+
+    const colsXml = colWidths
+      .map((w, idx) => `<col min="${idx + 1}" max="${idx + 1}" width="${w}" customWidth="1"/>`)
+      .join('');
+
+    const buildCellXml = (val, rNum, cIdx, styleId) => {
+      const ref = `${colRef(cIdx)}${rNum}`;
+      const isNumObj = val && typeof val === 'object' && val.type === 'number';
+      if (isNumObj && Number.isFinite(Number(val.value))) {
+        return `<c r="${ref}" t="n" s="${styleId}"><v>${Number(val.value)}</v></c>`;
+      }
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        return `<c r="${ref}" t="n" s="${styleId}"><v>${val}</v></c>`;
+      }
+      const rawStr = val && typeof val === 'object' ? val.value : val;
+      return `<c r="${ref}" t="inlineStr" s="${styleId}"><is><t xml:space="preserve">${escXml(rawStr)}</t></is></c>`;
+    };
+
+    const headerXml = `<row r="1" ht="24" customHeight="1">${headers.map((h, ci) => buildCellXml(String(h || ''), 1, ci, 1)).join('')}</row>`;
+    const dataXml = rows
+      .map((r, ri) => `<row r="${ri + 2}">${headers.map((_, ci) => buildCellXml(r[ci], ri + 2, ci, 2)).join('')}</row>`)
+      .join('');
+
+    const sheetXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      `<cols>${colsXml}</cols>` +
+      `<sheetData>${headerXml}${dataXml}</sheetData>` +
+      '</worksheet>';
+
+    const stylesXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+      '<fonts count="2">' +
+      '<font><sz val="11"/><name val="Tahoma"/></font>' +
+      '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>' +
+      '</fonts>' +
+      '<fills count="3">' +
+      '<fill><patternFill patternType="none"/></fill>' +
+      '<fill><patternFill patternType="gray125"/></fill>' +
+      '<fill><patternFill patternType="solid"><fgColor rgb="FF1E40AF"/></patternFill></fill>' +
+      '</fills>' +
+      '<borders count="2">' +
+      '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+      '<border><left style="thin"><color rgb="FFCBD5E1"/></left><right style="thin"><color rgb="FFCBD5E1"/></right><top style="thin"><color rgb="FFCBD5E1"/></top><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border>' +
+      '</borders>' +
+      '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+      '<cellXfs count="3">' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+      '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>' +
+      '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>' +
+      '</cellXfs>' +
+      '</styleSheet>';
+
+    const contentTypesXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+      '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+      '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
+      '</Types>';
+
+    const rootRelsXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+      '</Relationships>';
+
+    const workbookXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      `<sheets><sheet name="${escXml(safeSheetName)}" sheetId="1" r:id="rId1"/></sheets>` +
+      '</workbook>';
+
+    const workbookRelsXml =
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+      '</Relationships>';
+
+    const files = [
+      { name: '[Content_Types].xml', data: encoder.encode(contentTypesXml) },
+      { name: '_rels/.rels', data: encoder.encode(rootRelsXml) },
+      { name: 'xl/workbook.xml', data: encoder.encode(workbookXml) },
+      { name: 'xl/_rels/workbook.xml.rels', data: encoder.encode(workbookRelsXml) },
+      { name: 'xl/styles.xml', data: encoder.encode(stylesXml) },
+      { name: 'xl/worksheets/sheet1.xml', data: encoder.encode(sheetXml) }
+    ];
+
+    const crcTable = (() => {
+      const tbl = new Uint32Array(256);
+      for (let i = 0; i < 256; i += 1) {
+        let c = i;
+        for (let k = 0; k < 8; k += 1) {
+          c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        }
+        tbl[i] = c >>> 0;
+      }
+      return tbl;
+    })();
+    const crc32 = (bytes) => {
+      let crc = 0xffffffff;
+      for (let i = 0; i < bytes.length; i += 1) {
+        crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    };
+
+    const now = new Date();
+    const dosTime = ((now.getHours() & 0x1f) << 11) | ((now.getMinutes() & 0x3f) << 5) | ((now.getSeconds() >> 1) & 0x1f);
+    const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0xf) << 5) | (now.getDate() & 0x1f);
+
+    const localParts = [];
+    const centralParts = [];
+    let offset = 0;
+
+    files.forEach((f) => {
+      const nameBytes = encoder.encode(f.name);
+      const crc = crc32(f.data);
+      const size = f.data.length;
+
+      const lfh = new Uint8Array(30 + nameBytes.length);
+      const dvL = new DataView(lfh.buffer);
+      dvL.setUint32(0, 0x04034b50, true);
+      dvL.setUint16(4, 20, true);
+      dvL.setUint16(6, 0x0800, true);
+      dvL.setUint16(8, 0, true);
+      dvL.setUint16(10, dosTime, true);
+      dvL.setUint16(12, dosDate, true);
+      dvL.setUint32(14, crc, true);
+      dvL.setUint32(18, size, true);
+      dvL.setUint32(22, size, true);
+      dvL.setUint16(26, nameBytes.length, true);
+      dvL.setUint16(28, 0, true);
+      lfh.set(nameBytes, 30);
+
+      const cdfh = new Uint8Array(46 + nameBytes.length);
+      const dvC = new DataView(cdfh.buffer);
+      dvC.setUint32(0, 0x02014b50, true);
+      dvC.setUint16(4, 20, true);
+      dvC.setUint16(6, 20, true);
+      dvC.setUint16(8, 0x0800, true);
+      dvC.setUint16(10, 0, true);
+      dvC.setUint16(12, dosTime, true);
+      dvC.setUint16(14, dosDate, true);
+      dvC.setUint32(16, crc, true);
+      dvC.setUint32(20, size, true);
+      dvC.setUint32(24, size, true);
+      dvC.setUint16(28, nameBytes.length, true);
+      dvC.setUint16(30, 0, true);
+      dvC.setUint16(32, 0, true);
+      dvC.setUint16(34, 0, true);
+      dvC.setUint16(36, 0, true);
+      dvC.setUint32(38, 0, true);
+      dvC.setUint32(42, offset, true);
+      cdfh.set(nameBytes, 46);
+
+      localParts.push(lfh, f.data);
+      centralParts.push(cdfh);
+      offset += lfh.length + size;
+    });
+
+    const cdSize = centralParts.reduce((sum, p) => sum + p.length, 0);
+    const eocd = new Uint8Array(22);
+    const dvE = new DataView(eocd.buffer);
+    dvE.setUint32(0, 0x06054b50, true);
+    dvE.setUint16(4, 0, true);
+    dvE.setUint16(6, 0, true);
+    dvE.setUint16(8, files.length, true);
+    dvE.setUint16(10, files.length, true);
+    dvE.setUint32(12, cdSize, true);
+    dvE.setUint32(16, offset, true);
+    dvE.setUint16(20, 0, true);
+
+    return new Blob([...localParts, ...centralParts, eocd], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+  }
+
+  function downloadXlsx(sheetName, headers, rows, filename, successMsg) {
+    const blob = buildXlsxBlob(sheetName, headers, rows);
+    triggerBlobDownload(blob, filename);
+    U.showToast(successMsg, 'success');
+  }
+
+  function buildPdfPrintHtml({ title, subtitle, docFilename, metaItems, headers, rows, landscape, colStyles }) {
+    const esc = U.escapeHtml;
+    const nowLabel = U.formatDateTimeThai(new Date().toISOString());
+    const metaHtml = (metaItems || [])
+      .map((item) => `<div><strong>${esc(item.label)}:</strong> ${esc(item.value)}</div>`)
+      .join('');
+    const thHtml = headers
+      .map((h, idx) => {
+        const st = colStyles && colStyles[idx] ? ` style="${colStyles[idx]}"` : '';
+        return `<th${st}>${esc(h)}</th>`;
+      })
+      .join('');
+    const bodyHtml = rows
+      .map((r) => {
+        const tds = headers
+          .map((_, idx) => {
+            const cell = r[idx];
+            const val = cell && typeof cell === 'object' ? cell.value : cell;
+            const st = colStyles && colStyles[idx] ? ` style="${colStyles[idx]}"` : '';
+            return `<td${st}>${esc(val === undefined || val === null ? '' : String(val))}</td>`;
+          })
+          .join('');
+        return `<tr>${tds}</tr>`;
+      })
+      .join('');
+
+    return `<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <title>${esc(docFilename || title)}</title>
+  <style>
+    @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 11mm 10mm; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: "Sarabun", "Tahoma", "Noto Sans Thai", sans-serif;
+      color: #0f172a;
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
+    .doc-head {
+      border-bottom: 2px solid #1e40af;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 12px;
+    }
+    .doc-org { font-size: 11px; color: #1e40af; font-weight: 700; }
+    .doc-title { margin: 2px 0 0; font-size: 16px; font-weight: 700; color: #0f172a; }
+    .doc-sub { font-size: 11.5px; color: #475569; margin-top: 2px; }
+    .doc-date { font-size: 10.5px; color: #475569; white-space: nowrap; text-align: right; }
+    .meta-box {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 16px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      font-size: 11px;
+    }
+    table { width: 100%; border-collapse: collapse; }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    th, td {
+      border: 1px solid #94a3b8;
+      padding: 5px 6px;
+      vertical-align: middle;
+      text-align: left;
+      word-break: break-word;
+    }
+    th {
+      background: #1e40af;
+      color: #ffffff;
+      font-weight: 700;
+      font-size: 11px;
+    }
+    tbody tr:nth-child(even) { background: #f8fafc; }
+    .doc-foot {
+      margin-top: 10px;
+      font-size: 10.5px;
+      color: #475569;
+      display: flex;
+      justify-content: space-between;
+    }
+    @media print {
+      body { padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="doc-head">
+    <div>
+      <div class="doc-org">${esc(CFG.APP_NAME || 'กยศ และ ทุนการศึกษา')} • ${esc(CFG.ORG_NAME || 'งานบริการและสวัสดิการนักศึกษา')} • ${esc(CFG.UNIVERSITY_NAME || 'มหาวิทยาลัยราชภัฏภูเก็ต')}</div>
+      <h1 class="doc-title">${esc(title)}</h1>
+      ${subtitle ? `<div class="doc-sub">${esc(subtitle)}</div>` : ''}
+    </div>
+    <div class="doc-date">พิมพ์เมื่อ: ${esc(nowLabel)}</div>
+  </div>
+  ${metaHtml ? `<div class="meta-box">${metaHtml}</div>` : ''}
+  <table>
+    <thead><tr>${thHtml}</tr></thead>
+    <tbody>${bodyHtml}</tbody>
+  </table>
+  <div class="doc-foot">
+    <span>จำนวนรายการทั้งหมด ${rows.length} รายการ</span>
+    <span>${esc(CFG.UNIVERSITY_NAME || 'มหาวิทยาลัยราชภัฏภูเก็ต')}</span>
+  </div>
+</body>
+</html>`;
+  }
+
+  function openPrintPdfReport(opts) {
+    const html = buildPdfPrintHtml(opts);
+    const iframe = document.getElementById('pkru-pdf-print-iframe');
+    U.printHtmlToPdf(iframe, html, opts.docFilename || opts.title || 'report');
+  }
+
+  const EXPORT_SCOPE_LABELS = {
+    active: 'ผู้สมัครที่ใช้งานอยู่ทั้งหมด (ไม่รวมไม่อนุมัติ)',
+    registered: 'เฉพาะรอเช็คชื่อหลังจบงาน',
+    approved: 'เฉพาะเช็คชื่อจบงานแล้ว',
+    pending: 'เฉพาะรออนุมัติสมัคร',
+    rejected: 'เฉพาะไม่อนุมัติ / ไม่ผ่าน',
+    all: 'ทุกสถานะทั้งหมด'
+  };
+
+  function parseYearOrder(yearVal) {
+    const m = String(yearVal || '').match(/\d+/);
+    return m ? parseInt(m[0], 10) : 999;
+  }
+
+  function compareYearMajorFacultyId(aInfo, bInfo) {
+    const yearNumA = parseYearOrder(aInfo.year);
+    const yearNumB = parseYearOrder(bInfo.year);
+    if (yearNumA !== yearNumB) return yearNumA - yearNumB;
+
+    const yearRawA = String(aInfo.year || '').trim();
+    const yearRawB = String(bInfo.year || '').trim();
+    const cmpYear = yearRawA.localeCompare(yearRawB, 'th');
+    if (cmpYear !== 0) return cmpYear;
+
+    const cmpMajor = String(aInfo.major || '').trim().localeCompare(String(bInfo.major || '').trim(), 'th');
+    if (cmpMajor !== 0) return cmpMajor;
+
+    const cmpFaculty = String(aInfo.faculty || '').trim().localeCompare(String(bInfo.faculty || '').trim(), 'th');
+    if (cmpFaculty !== 0) return cmpFaculty;
+
+    return String(aInfo.studentId || '').trim().localeCompare(String(bInfo.studentId || '').trim(), 'th');
+  }
+
+  function getFilteredActivityParticipants(activityId, scope) {
+    const allList = (store.db.records || []).filter((r) => r.activityId === activityId);
+    const scoped = allList.filter((r) => {
+      if (scope === 'active') return r.status !== 'rejected';
+      if (scope === 'all') return true;
+      return r.status === scope;
+    });
+    return scoped.slice().sort((a, b) => {
+      const stuA = getStudentById(a.studentId);
+      const stuB = getStudentById(b.studentId);
+      return compareYearMajorFacultyId(
+        {
+          major: a.applicantMajor || (stuA ? stuA.major : ''),
+          faculty: a.applicantFaculty || (stuA ? stuA.faculty : ''),
+          year: a.applicantYear || (stuA ? stuA.year : ''),
+          studentId: a.applicantStudentId || (stuA ? stuA.studentId : '')
+        },
+        {
+          major: b.applicantMajor || (stuB ? stuB.major : ''),
+          faculty: b.applicantFaculty || (stuB ? stuB.faculty : ''),
+          year: b.applicantYear || (stuB ? stuB.year : ''),
+          studentId: b.applicantStudentId || (stuB ? stuB.studentId : '')
+        }
+      );
+    });
+  }
+
+  function updateExportParticipantsPreview() {
+    if (!activeExportActivityId) return;
+    const act = (store.db.activities || []).find((a) => a.id === activeExportActivityId);
+    if (!act) return;
+    const scope = els.exportStatusScope.value || 'active';
+    const list = getFilteredActivityParticipants(act.id, scope);
+    els.exportMatchCount.textContent = `จำนวนนักศึกษาตามเงื่อนไขที่เลือก: ${list.length} คน`;
+    els.btnConfirmExportParticipants.disabled = list.length === 0;
+    const isPdf = (els.exportFileFormat.value || 'xlsx') === 'pdf';
+    if (els.exportPdfOptionsWrap) {
+      els.exportPdfOptionsWrap.classList.toggle('hidden', !isPdf);
+    }
+  }
+
+  function openExportParticipantsModal(activityId, presetScope) {
+    const act = (store.db.activities || []).find((a) => a.id === activityId);
+    if (!act) return;
+    activeExportActivityId = activityId;
+    const termLabel = U.getActivityTermLabel(act, store.db && store.db.settings);
+    els.exportActSummary.innerHTML = `
+      <div style="font-weight: 700; color: var(--blue-950); margin-bottom: 4px;">${U.escapeHtml(act.title)}</div>
+      <div style="color: var(--text-muted); font-size: 0.84rem;">
+        วันที่: ${U.escapeHtml(U.formatDateThai(act.date))} (${U.escapeHtml(act.time || '-')}) •
+        สถานที่: ${U.escapeHtml(act.location || '-')} •
+        ภาคเรียน: ${U.escapeHtml(termLabel)} •
+        ชั่วโมง: +${U.formatHours(act.hours)} ชม.
+      </div>
+    `;
+    const validScopes = ['active', 'registered', 'approved', 'pending', 'rejected', 'all'];
+    els.exportStatusScope.value = validScopes.includes(presetScope) ? presetScope : 'active';
+    updateExportParticipantsPreview();
+    els.exportParticipantsModal.classList.remove('hidden');
+  }
+
+  function runExportParticipantsFile() {
+    const act = (store.db.activities || []).find((a) => a.id === activeExportActivityId);
+    if (!act) return;
+    const scope = els.exportStatusScope.value || 'active';
+    const format = els.exportFileFormat.value || 'xlsx';
+    const list = getFilteredActivityParticipants(act.id, scope);
+    if (!list.length) {
+      U.showToast('ไม่พบรายชื่อนักศึกษาตามเงื่อนไขที่เลือก', 'error');
+      return;
+    }
+
+    const includeSignature = format === 'pdf' && Boolean(els.exportIncludeSignature && els.exportIncludeSignature.checked);
+    const safeTitle = String(act.title || 'participants').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40);
+    const fileBase = `รายชื่อนักศึกษา-${safeTitle}-${U.todayIso()}`;
+
+    if (format === 'pdf') {
+      const pdfHeaders = ['ลำดับ', 'รหัสนักศึกษา', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี', 'อีเมล'];
+      if (includeSignature) {
+        pdfHeaders.push('ลายมือชื่อ');
+      }
+
+      const pdfRows = list.map((r, idx) => {
+        const stu = getStudentById(r.studentId);
+        const row = [
+          String(idx + 1),
+          String(r.applicantStudentId || (stu ? stu.studentId : '') || '-'),
+          String(r.applicantFaculty || (stu ? stu.faculty : '') || '-'),
+          String(r.applicantMajor || (stu ? stu.major : '') || '-'),
+          String(r.applicantYear || (stu ? stu.year : '') || '-'),
+          String(r.applicantEmail || (stu ? stu.email : '') || '-')
+        ];
+        if (includeSignature) {
+          row.push('');
+        }
+        return row;
+      });
+
+      const termLabel = U.getActivityTermLabel(act, store.db && store.db.settings);
+      const colStyles = {
+        0: 'width: 48px; text-align: center; white-space: nowrap;',
+        1: 'width: 105px; white-space: nowrap;',
+        4: 'width: 50px; text-align: center; white-space: nowrap;',
+        5: 'width: 195px; word-break: break-word;'
+      };
+      if (includeSignature) {
+        colStyles[pdfHeaders.length - 1] = 'width: 145px; height: 28px; white-space: nowrap;';
+      }
+      els.exportParticipantsModal.classList.add('hidden');
+      openPrintPdfReport({
+        title: `รายชื่อนักศึกษาเข้าร่วมกิจกรรม`,
+        subtitle: act.title,
+        docFilename: fileBase,
+        landscape: true,
+        colStyles,
+        metaItems: [
+          { label: 'วันที่ / เวลา', value: `${U.formatDateThai(act.date)} (${act.time || '-'})` },
+          { label: 'สถานที่', value: act.location || '-' },
+          { label: 'ภาคเรียน', value: termLabel },
+          { label: 'ชั่วโมงที่ได้รับ', value: `+${U.formatHours(act.hours)} ชั่วโมง` },
+          { label: 'กลุ่มรายชื่อ', value: EXPORT_SCOPE_LABELS[scope] || scope },
+          { label: 'จำนวนทั้งหมด', value: `${list.length} คน` }
+        ],
+        headers: pdfHeaders,
+        rows: pdfRows
+      });
+      return;
+    }
+
+    const headers = [
+      'ลำดับ',
+      'รหัสนักศึกษา',
+      'ชื่อ - นามสกุล',
+      'คณะ / วิทยาลัย',
+      'สาขาวิชา',
+      'ชั้นปี',
+      'เบอร์โทรศัพท์',
+      'อีเมลมหาวิทยาลัย',
+      'สถานะการเข้าร่วม',
+      'ชั่วโมง',
+      'หมายเหตุ'
+    ];
+
+    const rows = list.map((r, idx) => {
+      const stu = getStudentById(r.studentId);
+      const meta = U.getRecordStatusMeta(r.status);
+      return [
+        { type: 'number', value: idx + 1 },
+        String(r.applicantStudentId || (stu ? stu.studentId : '') || '-'),
+        String(r.applicantName || (stu ? stu.fullName : '') || '-'),
+        String(r.applicantFaculty || (stu ? stu.faculty : '') || '-'),
+        String(r.applicantMajor || (stu ? stu.major : '') || '-'),
+        String(r.applicantYear || (stu ? stu.year : '') || '-'),
+        String(r.applicantPhone || (stu ? stu.phone : '') || '-'),
+        String(r.applicantEmail || (stu ? stu.email : '') || '-'),
+        meta.label,
+        { type: 'number', value: U.roundHours(r.hours || 0) },
+        String(r.applicantNote || r.note || '-')
+      ];
+    });
+
+    downloadXlsx('รายชื่อนักศึกษา', headers, rows, `${fileBase}.xlsx`, `บันทึกรายชื่อ ${list.length} คน เป็น Excel (.xlsx) เรียบร้อยแล้ว`);
+    els.exportParticipantsModal.classList.add('hidden');
+  }
+
+  function buildStudentReportDataset(numericHours, pdfCompact) {
+    const sortedStudents = (store.db.students || []).slice().sort(compareYearMajorFacultyId);
+    if (pdfCompact) {
+      const headers = ['ลำดับ', 'รหัสนักศึกษา', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี', 'อีเมล', 'ลายมือชื่อ'];
+      const rows = sortedStudents.map((s, idx) => [
+        String(idx + 1),
         s.studentId,
-        s.fullName,
-        s.email,
-        s.phone || '',
         s.faculty,
         s.major,
         s.year,
-        U.formatHours(s.hours || 0),
-        s.isBanned ? 'ถูกแบน' : 'ปกติ',
-        s.isBanned ? U.formatBanDurationText(s) : '-',
-        s.isBanned && s.banUntil ? U.formatDateTimeThai(s.banUntil) : '-',
-        s.banReason || ''
+        s.email,
+        ''
       ]);
-    });
-
-    downloadCsv(lines, `activity-hours-report-${U.todayIso()}.csv`, 'ส่งออกรายงาน CSV เรียบร้อยแล้ว');
+      return { headers, rows };
+    }
+    const headers = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-นามสกุล', 'อีเมลมหาวิทยาลัย', 'เบอร์โทรศัพท์', 'คณะ', 'สาขาวิชา', 'ชั้นปี', 'ชั่วโมง', 'สถานะบัญชี', 'ระยะเวลาแบน', 'วันหมดอายุแบน', 'เหตุผลการแบน'];
+    const rows = sortedStudents.map((s, idx) => [
+      numericHours ? { type: 'number', value: idx + 1 } : idx + 1,
+      s.studentId,
+      s.fullName,
+      s.email,
+      s.phone || '',
+      s.faculty,
+      s.major,
+      s.year,
+      numericHours ? { type: 'number', value: U.roundHours(s.hours || 0) } : U.formatHours(s.hours || 0),
+      s.isBanned ? 'ถูกแบน' : 'ปกติ',
+      s.isBanned ? U.formatBanDurationText(s) : '-',
+      s.isBanned && s.banUntil ? U.formatDateTimeThai(s.banUntil) : '-',
+      s.banReason || ''
+    ]);
+    return { headers, rows };
   }
 
-  function exportHistoryCsv() {
-    if (!histHasSearched) {
-      U.showToast('กรุณากดปุ่มค้นหาข้อมูลก่อนส่งออกรายงาน CSV', 'error');
+  function exportStudentsReport(format) {
+    const fileBase = `activity-hours-report-${U.todayIso()}`;
+    if (format === 'xlsx') {
+      const { headers, rows } = buildStudentReportDataset(true, false);
+      downloadXlsx('รายชื่อนักศึกษา', headers, rows, `${fileBase}.xlsx`, 'บันทึกไฟล์รายชื่อนักศึกษา Excel (.xlsx) เรียบร้อยแล้ว');
       return;
     }
+    if (format === 'pdf') {
+      const { headers, rows } = buildStudentReportDataset(false, true);
+      openPrintPdfReport({
+        title: 'รายชื่อนักศึกษา (เรียงตามชั้นปี สาขา และคณะ)',
+        subtitle: (store.db.settings && store.db.settings.currentSemester) || '',
+        docFilename: fileBase,
+        landscape: true,
+        colStyles: {
+          0: 'width: 48px; text-align: center; white-space: nowrap;',
+          1: 'width: 105px; white-space: nowrap;',
+          4: 'width: 50px; text-align: center; white-space: nowrap;',
+          5: 'width: 195px; word-break: break-word;',
+          6: 'width: 145px; height: 28px; white-space: nowrap;'
+        },
+        headers,
+        rows
+      });
+      return;
+    }
+    const { headers, rows } = buildStudentReportDataset(false, false);
+    downloadCsv([headers, ...rows], `${fileBase}.csv`, 'ส่งออกรายงาน CSV เรียบร้อยแล้ว');
+  }
+
+  function buildHistoryReportDataset(numericHours) {
     const filtered = getFilteredHistoryRecords();
     const activitiesMap = new Map((store.db.activities || []).map((a) => [a.id, a]));
-    const lines = [['วันที่กิจกรรม', 'ภาคเรียน / ปีการศึกษา', 'เวลาที่บันทึก', 'รหัสนักศึกษา', 'ชื่อ-นามสกุล', 'เบอร์โทรศัพท์', 'อีเมล', 'ชื่อกิจกรรม', 'หมวดหมู่', 'สถานที่จัดกิจกรรม', 'ชั่วโมง', 'สถานะ', 'ข้อมูลเพิ่มเติมผู้สมัคร', 'หมายเหตุ']];
+    const headers = ['วันที่กิจกรรม', 'ภาคเรียน / ปีการศึกษา', 'เวลาที่บันทึก', 'รหัสนักศึกษา', 'ชื่อ-นามสกุล', 'เบอร์โทรศัพท์', 'อีเมล', 'ชื่อกิจกรรม', 'หมวดหมู่', 'สถานที่จัดกิจกรรม', 'ชั่วโมง', 'สถานะ', 'ข้อมูลเพิ่มเติมผู้สมัคร', 'หมายเหตุ'];
 
-    filtered.forEach((r) => {
+    const rows = filtered.map((r) => {
       const stu = getStudentById(r.studentId);
       const act = r.activityId ? activitiesMap.get(r.activityId) : null;
       const meta = U.getRecordStatusMeta(r.status);
       const termText = U.getRecordTermLabel(r, store.db && store.db.settings);
-      lines.push([
+      return [
         U.formatDateThai(r.date),
         r.termArchived ? `${termText} (ภาคเรียนก่อน)` : termText,
         r.createdAt ? U.formatDateTimeThai(r.createdAt) : '-',
@@ -1389,14 +2110,41 @@
         r.title,
         r.category || '',
         act && act.location ? act.location : '-',
-        U.formatHours(r.hours || 0),
+        numericHours ? { type: 'number', value: U.roundHours(r.hours || 0) } : U.formatHours(r.hours || 0),
         meta.label,
         r.applicantNote || '',
         r.note || ''
-      ]);
+      ];
     });
+    return { headers, rows };
+  }
 
-    downloadCsv(lines, `activity-history-report-${U.todayIso()}.csv`, 'ส่งออกรายงานประวัติเข้ากิจกรรม CSV เรียบร้อยแล้ว');
+  function exportHistoryReport(format) {
+    if (!histHasSearched) {
+      U.showToast('กรุณากดปุ่มค้นหาข้อมูลก่อนส่งออกรายงาน', 'error');
+      return;
+    }
+    const fileBase = `activity-history-report-${U.todayIso()}`;
+    if (format === 'xlsx') {
+      const { headers, rows } = buildHistoryReportDataset(true);
+      downloadXlsx('ประวัติเข้ากิจกรรม', headers, rows, `${fileBase}.xlsx`, 'บันทึกไฟล์ประวัติเข้ากิจกรรม Excel (.xlsx) เรียบร้อยแล้ว');
+      return;
+    }
+    if (format === 'pdf') {
+      const { headers, rows } = buildHistoryReportDataset(false);
+      openPrintPdfReport({
+        title: 'รายงานประวัติการเข้าร่วมกิจกรรมนักศึกษา',
+        subtitle: (store.db.settings && store.db.settings.currentSemester) || '',
+        docFilename: fileBase,
+        landscape: true,
+        colStyles: { 10: 'width: 48px; text-align: center;' },
+        headers,
+        rows
+      });
+      return;
+    }
+    const { headers, rows } = buildHistoryReportDataset(false);
+    downloadCsv([headers, ...rows], `${fileBase}.csv`, 'ส่งออกรายงานประวัติเข้ากิจกรรม CSV เรียบร้อยแล้ว');
   }
 
   function bindEvents() {
@@ -1433,8 +2181,31 @@
         });
         els.stuPanelEdit.classList.toggle('hidden', panel !== 'edit');
         els.stuPanelBlacklist.classList.toggle('hidden', panel !== 'blacklist');
+        if (els.stuPanelRequests) {
+          els.stuPanelRequests.classList.toggle('hidden', panel !== 'requests');
+        }
       });
     });
+    if (els.admReqStatusFilter) {
+      els.admReqStatusFilter.addEventListener('change', renderProfileRequestsTable);
+    }
+    if (els.reviewReqForm) {
+      els.reviewReqForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (els.btnConfirmReviewReq) els.btnConfirmReviewReq.disabled = true;
+        try {
+          const dec = els.reviewReqDecision.value;
+          await store.reviewProfileChangeRequest(els.reviewReqId.value, dec, els.reviewReqAdminNote.value);
+          els.reviewProfileReqModal.classList.add('hidden');
+          renderAll();
+          U.showToast(dec === 'approved' ? 'อนุมัติและอัปเดตข้อมูลนักศึกษาเรียบร้อยแล้ว' : 'บันทึกไม่อนุมัติคำขอเรียบร้อยแล้ว', dec === 'approved' ? 'success' : 'info');
+        } catch (err) {
+          U.showToast(err.message, 'error');
+        } finally {
+          if (els.btnConfirmReviewReq) els.btnConfirmReviewReq.disabled = false;
+        }
+      });
+    }
 
     els.quickGoStudents.addEventListener('click', () => showSection('students'));
     els.quickAddActivity.addEventListener('click', () => {
@@ -1483,7 +2254,7 @@
         }
         els.loginForm.reset();
         if (!store.db) {
-          await store.refresh();
+          await store.refresh({ forceAvatars: true });
         }
         renderAll();
         U.showToast('เข้าสู่ระบบแอดมินสำเร็จ', 'success');
@@ -1803,6 +2574,18 @@
         return;
       }
 
+      const btnExportParticipants = e.target.closest('[data-export-participants]');
+      if (btnExportParticipants) {
+        openExportParticipantsModal(btnExportParticipants.dataset.exportParticipants, 'active');
+        return;
+      }
+
+      const btnReviewProfileReq = e.target.closest('[data-review-profile-req]');
+      if (btnReviewProfileReq) {
+        openReviewProfileReqModal(btnReviewProfileReq.dataset.reviewProfileReq, btnReviewProfileReq.dataset.decision);
+        return;
+      }
+
       const btnStageApprove = e.target.closest('[data-stage-approve]');
       if (btnStageApprove) {
         if (btnStageApprove.disabled) return;
@@ -1960,8 +2743,39 @@
       }
     });
 
-    els.btnExportCsv.addEventListener('click', exportStudentsCsv);
-    els.btnExportHistoryCsv.addEventListener('click', exportHistoryCsv);
+    if (els.btnExportParticipantsFile) {
+      els.btnExportParticipantsFile.addEventListener('click', () => {
+        if (!activeParticipantsActivityId) return;
+        const curFilter = els.participantsStatusFilter ? els.participantsStatusFilter.value : 'all';
+        const mappedScope = curFilter === 'all' ? 'active' : curFilter;
+        openExportParticipantsModal(activeParticipantsActivityId, mappedScope);
+      });
+    }
+    if (els.exportStatusScope) {
+      els.exportStatusScope.addEventListener('change', updateExportParticipantsPreview);
+    }
+    if (els.exportFileFormat) {
+      els.exportFileFormat.addEventListener('change', updateExportParticipantsPreview);
+    }
+    if (els.btnConfirmExportParticipants) {
+      els.btnConfirmExportParticipants.addEventListener('click', runExportParticipantsFile);
+    }
+
+    if (els.btnExportStudentsXlsx) {
+      els.btnExportStudentsXlsx.addEventListener('click', () => exportStudentsReport('xlsx'));
+    }
+    if (els.btnExportStudentsPdf) {
+      els.btnExportStudentsPdf.addEventListener('click', () => exportStudentsReport('pdf'));
+    }
+    els.btnExportCsv.addEventListener('click', () => exportStudentsReport('csv'));
+
+    if (els.btnExportHistoryXlsx) {
+      els.btnExportHistoryXlsx.addEventListener('click', () => exportHistoryReport('xlsx'));
+    }
+    if (els.btnExportHistoryPdf) {
+      els.btnExportHistoryPdf.addEventListener('click', () => exportHistoryReport('pdf'));
+    }
+    els.btnExportHistoryCsv.addEventListener('click', () => exportHistoryReport('csv'));
 
     els.btnExportJson.addEventListener('click', () => {
       const jsonStr = JSON.stringify(store.db, null, 2);
