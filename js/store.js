@@ -1570,10 +1570,11 @@
           break;
         } catch (fetchErr) {
           lastFetchErr = fetchErr;
-          if (attempt + 1 < maxAttempts) {
+          if (fetchErr && fetchErr.name !== 'AbortError' && attempt + 1 < maxAttempts) {
             await new Promise((r) => setTimeout(r, 150));
             continue;
           }
+          break;
         } finally {
           if (timerId) clearTimeout(timerId);
         }
@@ -1739,27 +1740,38 @@
         });
       }
 
-      // ฝั่งแอดมิน: ดึงรูปโปรไฟล์เฉพาะรายที่ยังไม่มีในแคช (หรือเมื่อกดอัปเดตด้วยตนเอง) แบ่งชุดละ 25 คนเพื่อลดขนาด Request ไม่ให้ Timeout
+      // ฝั่งแอดมิน: ดึงรูปโปรไฟล์เฉพาะรายที่ยังไม่มีในแคช (หรือเมื่อกดอัปเดตด้วยตนเอง) แบ่งชุดละ 25 คนแบบขนานชุดละ 4 คำขอเพื่อความเร็ว
       if (this._clientRole === 'admin' && Array.isArray(studentRows) && studentRows.length) {
         const missingIds = studentRows
           .map((r) => r && r.id)
           .filter((id) => id && (forceAvatars || !this._avatarCache.has(id)));
         if (missingIds.length) {
           const chunkSize = 25;
+          const chunks = [];
           for (let i = 0; i < missingIds.length; i += chunkSize) {
-            const chunk = missingIds.slice(i, i + chunkSize);
-            const inExpr = chunk.map((id) => encodeURIComponent(id)).join(',');
-            const avatarRows = await this._supaReq(
-              `students?select=id,avatar&id=in.(${inExpr})`,
-              { timeoutMs, noRetry: true }
-            ).catch(() => []);
-            if (Array.isArray(avatarRows)) {
-              avatarRows.forEach((ar) => {
-                if (ar && ar.id && ar.avatar) {
-                  this._avatarCache.set(ar.id, ar.avatar);
-                }
-              });
-            }
+            chunks.push(missingIds.slice(i, i + chunkSize));
+          }
+          const avatarTimeout = Math.min(timeoutMs, 10000);
+          for (let b = 0; b < chunks.length; b += 4) {
+            const batch = chunks.slice(b, b + 4);
+            const batchResults = await Promise.all(
+              batch.map((chunk) => {
+                const inExpr = chunk.map((id) => encodeURIComponent(id)).join(',');
+                return this._supaReq(
+                  `students?select=id,avatar&id=in.(${inExpr})`,
+                  { timeoutMs: avatarTimeout, noRetry: true }
+                ).catch(() => []);
+              })
+            );
+            batchResults.forEach((avatarRows) => {
+              if (Array.isArray(avatarRows)) {
+                avatarRows.forEach((ar) => {
+                  if (ar && ar.id && ar.avatar) {
+                    this._avatarCache.set(ar.id, ar.avatar);
+                  }
+                });
+              }
+            });
           }
         }
       }
@@ -2011,7 +2023,7 @@
           try {
             this.useSupabase = true;
             this.storageMode = 'supabase';
-            await this._supaFetchDb({ timeoutMs: 25000, initSeq: myInitSeq });
+            await this._supaFetchDb({ timeoutMs: 15000, initSeq: myInitSeq });
             return this.db;
           } catch (err) {
             if (myInitSeq !== this._initSeq) return this.db;
@@ -3187,13 +3199,24 @@
       }
 
       if (this.useSupabase) {
-        const db = await this._supaFetchDb();
-        if (passwordHash !== db.settings.adminPasswordHash) {
+        let settings;
+        if (this.db) {
+          const settingsRows = await this._supaReq('app_settings?id=eq.main&select=*', { timeoutMs: 12000 });
+          const seed = createSeedDatabase();
+          settings = Array.isArray(settingsRows) && settingsRows.length
+            ? mapRowToSettings(settingsRows[0], seed)
+            : (this.db.settings || seed.settings);
+          this.db.settings = settings;
+        } else {
+          const db = await this._supaFetchDb({ timeoutMs: 15000 });
+          settings = db.settings;
+        }
+        if (passwordHash !== settings.adminPasswordHash) {
           throw new Error('รหัสผ่านผู้ดูแลระบบไม่ถูกต้อง');
         }
         return {
-          username: db.settings.adminUsername,
-          displayName: db.settings.adminDisplayName
+          username: settings.adminUsername,
+          displayName: settings.adminDisplayName
         };
       }
 

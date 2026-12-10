@@ -1775,10 +1775,11 @@
     tr { break-inside: avoid; page-break-inside: avoid; }
     th, td {
       border: 1px solid #94a3b8;
-      padding: 5px 6px;
+      padding: 5px 7px;
       vertical-align: middle;
       text-align: left;
-      word-break: break-word;
+      word-break: normal;
+      overflow-wrap: break-word;
     }
     th {
       background: #1e40af;
@@ -1802,7 +1803,7 @@
 <body>
   <div class="doc-head">
     <div>
-      <div class="doc-org">${esc(CFG.APP_NAME || 'กยศ และ ทุนการศึกษา')} • ${esc(CFG.ORG_NAME || 'งานบริการและสวัสดิการนักศึกษา')} • ${esc(CFG.UNIVERSITY_NAME || 'มหาวิทยาลัยราชภัฏภูเก็ต')}</div>
+      <div class="doc-org">${esc(CFG.APP_NAME || 'ระบบกิจกรรม กยศ. และทุนการศึกษา')} • ${esc(CFG.ORG_NAME || 'งานบริการและสวัสดิการนักศึกษา')} • ${esc(CFG.UNIVERSITY_NAME || 'มหาวิทยาลัยราชภัฏภูเก็ต')}</div>
       <h1 class="doc-title">${esc(title)}</h1>
       ${subtitle ? `<div class="doc-sub">${esc(subtitle)}</div>` : ''}
     </div>
@@ -1841,26 +1842,21 @@
     return m ? parseInt(m[0], 10) : 999;
   }
 
-  function compareYearMajorFacultyId(aInfo, bInfo) {
-    const yearNumA = parseYearOrder(aInfo.year);
-    const yearNumB = parseYearOrder(bInfo.year);
-    if (yearNumA !== yearNumB) return yearNumA - yearNumB;
-
-    const yearRawA = String(aInfo.year || '').trim();
-    const yearRawB = String(bInfo.year || '').trim();
-    const cmpYear = yearRawA.localeCompare(yearRawB, 'th');
-    if (cmpYear !== 0) return cmpYear;
-
-    const cmpMajor = String(aInfo.major || '').trim().localeCompare(String(bInfo.major || '').trim(), 'th');
-    if (cmpMajor !== 0) return cmpMajor;
-
-    const cmpFaculty = String(aInfo.faculty || '').trim().localeCompare(String(bInfo.faculty || '').trim(), 'th');
-    if (cmpFaculty !== 0) return cmpFaculty;
-
-    return String(aInfo.studentId || '').trim().localeCompare(String(bInfo.studentId || '').trim(), 'th');
+  function compareParticipantExportOrder(aInfo, bInfo, orderKeys) {
+    for (const key of orderKeys) {
+      if (key === 'year') {
+        const yearNumA = parseYearOrder(aInfo.year);
+        const yearNumB = parseYearOrder(bInfo.year);
+        if (yearNumA !== yearNumB) return yearNumA - yearNumB;
+      }
+      const cmp = String(aInfo[key] || '').trim().localeCompare(String(bInfo[key] || '').trim(), 'th');
+      if (cmp !== 0) return cmp;
+    }
+    return 0;
   }
 
-  function getFilteredActivityParticipants(activityId, scope) {
+  function getFilteredActivityParticipants(activityId, scope, orderKeys) {
+    const keys = Array.isArray(orderKeys) ? orderKeys : ['major', 'faculty', 'year', 'studentId'];
     const allList = (store.db.records || []).filter((r) => r.activityId === activityId);
     const scoped = allList.filter((r) => {
       if (scope === 'active') return r.status !== 'rejected';
@@ -1870,7 +1866,7 @@
     return scoped.slice().sort((a, b) => {
       const stuA = getStudentById(a.studentId);
       const stuB = getStudentById(b.studentId);
-      return compareYearMajorFacultyId(
+      return compareParticipantExportOrder(
         {
           major: a.applicantMajor || (stuA ? stuA.major : ''),
           faculty: a.applicantFaculty || (stuA ? stuA.faculty : ''),
@@ -1882,7 +1878,8 @@
           faculty: b.applicantFaculty || (stuB ? stuB.faculty : ''),
           year: b.applicantYear || (stuB ? stuB.year : ''),
           studentId: b.applicantStudentId || (stuB ? stuB.studentId : '')
-        }
+        },
+        keys
       );
     });
   }
@@ -1926,7 +1923,13 @@
     if (!act) return;
     const scope = els.exportStatusScope.value || 'active';
     const format = els.exportFileFormat.value || 'xlsx';
-    const list = getFilteredActivityParticipants(act.id, scope);
+    const list = getFilteredActivityParticipants(
+      act.id,
+      scope,
+      format === 'pdf'
+        ? ['year', 'faculty', 'major', 'studentId']
+        : ['major', 'faculty', 'year', 'studentId']
+    );
     if (!list.length) {
       U.showToast('ไม่พบรายชื่อนักศึกษาตามเงื่อนไขที่เลือก', 'error');
       return;
@@ -1937,7 +1940,7 @@
     const fileBase = `รายชื่อนักศึกษา-${safeTitle}-${U.todayIso()}`;
 
     if (format === 'pdf') {
-      const pdfHeaders = ['ลำดับ', 'รหัสนักศึกษา', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี', 'อีเมล'];
+      const pdfHeaders = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-สกุล', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี'];
       if (includeSignature) {
         pdfHeaders.push('ลายมือชื่อ');
       }
@@ -1947,10 +1950,10 @@
         const row = [
           String(idx + 1),
           String(r.applicantStudentId || (stu ? stu.studentId : '') || '-'),
+          String(r.applicantName || (stu ? stu.fullName : '') || '-'),
           String(r.applicantFaculty || (stu ? stu.faculty : '') || '-'),
           String(r.applicantMajor || (stu ? stu.major : '') || '-'),
-          String(r.applicantYear || (stu ? stu.year : '') || '-'),
-          String(r.applicantEmail || (stu ? stu.email : '') || '-')
+          String(r.applicantYear || (stu ? stu.year : '') || '-')
         ];
         if (includeSignature) {
           row.push('');
@@ -1960,13 +1963,14 @@
 
       const termLabel = U.getActivityTermLabel(act, store.db && store.db.settings);
       const colStyles = {
-        0: 'width: 48px; text-align: center; white-space: nowrap;',
+        0: 'width: 44px; text-align: center; white-space: nowrap;',
         1: 'width: 105px; white-space: nowrap;',
-        4: 'width: 50px; text-align: center; white-space: nowrap;',
-        5: 'width: 195px; word-break: break-word;'
+        2: 'min-width: 195px; width: 215px;',
+        3: 'width: 195px;',
+        5: 'width: 50px; text-align: center; white-space: nowrap;'
       };
       if (includeSignature) {
-        colStyles[pdfHeaders.length - 1] = 'width: 145px; height: 28px; white-space: nowrap;';
+        colStyles[pdfHeaders.length - 1] = 'width: 155px; height: 28px; white-space: nowrap;';
       }
       els.exportParticipantsModal.classList.add('hidden');
       openPrintPdfReport({
