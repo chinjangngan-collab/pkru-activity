@@ -7,8 +7,8 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
-  <title>ระบบเก็บชั่วโมงกิจกรรม | งานบริการและสวัสดิการนักศึกษา มหาวิทยาลัยราชภัฏภูเก็ต</title>
-  <link rel="stylesheet" href="css/style.css?v=20261209">
+  <title>กยศ และ ทุนการศึกษา | งานบริการและสวัสดิการนักศึกษา มหาวิทยาลัยราชภัฏภูเก็ต</title>
+  <link rel="stylesheet" href="css/style.css?v=20261210h">
 </head>
 
 <body>
@@ -19,7 +19,7 @@
         <div class="brand-logo-wrap brand-logo-md">
           <img src="assets/logo.jpg" alt="โลโก้งานบริการและสวัสดิการนักศึกษา มหาวิทยาลัยราชภัฏภูเก็ต">
         </div>
-        <h1>ระบบเก็บชั่วโมงกิจกรรม</h1>
+        <h1>กยศ และ ทุนการศึกษา</h1>
         <p>งานบริการและสวัสดิการนักศึกษา<br>มหาวิทยาลัยราชภัฏภูเก็ต</p>
       </div>
 
@@ -52,10 +52,14 @@
           <div class="form-group full" style="margin-top: 6px;">
             <button type="submit" class="btn btn-primary btn-block">เข้าสู่ระบบนักศึกษา</button>
           </div>
+          <div class="form-group full" style="text-align: center; margin-top: 2px;">
+            <button type="button" id="open-forgot-password-btn"
+              style="background: none; border: none; box-shadow: none; padding: 4px 8px; color: var(--blue-700); font-size: 0.9rem; font-weight: 600; cursor: pointer;">ลืมรหัสผ่าน?</button>
+          </div>
         </div>
       </form>
 
-      <!-- ฟอร์มลงทะเบียนนักศึกษา (บังคับเมลล์มหาลัย + บังคับตั้งรูปโปรไฟล์) -->
+      <!-- ฟอร์มลงทะเบียนนักศึกษา (บังคับอีเมลมหาวิทยาลัย + บังคับตั้งรูปโปรไฟล์) -->
       <form id="student-register-form" class="hidden" novalidate>
         <div class="form-grid">
           <!-- บังคับตั้งรูปโปรไฟล์ -->
@@ -150,10 +154,10 @@
       <div class="topbar-inner">
         <div class="topbar-brand">
           <div class="brand-logo-wrap brand-logo-sm">
-            <img src="assets/logo.jpg" alt="โลโก้ระบบเก็บชั่วโมงกิจกรรม">
+            <img src="assets/logo.jpg" alt="โลโก้ กยศ และ ทุนการศึกษา">
           </div>
           <div class="topbar-brand-text">
-            <h1>ระบบเก็บชั่วโมงกิจกรรม</h1>
+            <h1>กยศ และ ทุนการศึกษา</h1>
             <p>งานบริการและสวัสดิการนักศึกษา • มหาวิทยาลัยราชภัฏภูเก็ต</p>
           </div>
         </div>
@@ -276,7 +280,7 @@
             <p style="margin: 0; font-size: 0.85rem; color: var(--text-muted);">
               แสดงรายการกิจกรรมที่คุณลงทะเบียนและสถานะการอนุมัติทั้งหมด</p>
           </div>
-          <div class="toolbar-filters" style="justify-content: flex-end;">
+          <div class="toolbar-filters" style="justify-content: flex-end; align-items: center; gap: 8px; flex-wrap: wrap;">
             <select id="stu-history-status" class="form-control" style="max-width: 220px;">
               <option value="all">ทุกสถานะ</option>
               <option value="pending">1. รออนุมัติสมัคร</option>
@@ -284,6 +288,7 @@
               <option value="approved">✓ เช็คชื่อจบงานแล้ว</option>
               <option value="rejected">ไม่อนุมัติ / ไม่ผ่าน</option>
             </select>
+            <button type="button" id="btn-stu-export-history-pdf" class="btn btn-primary btn-sm">บันทึกหลักฐาน PDF</button>
           </div>
         </div>
 
@@ -338,6 +343,36 @@
             <div class="form-group">
               <label class="form-label" for="edit-student-id">รหัสนักศึกษา (ล็อก)</label>
               <input type="text" id="edit-student-id" class="form-control" disabled>
+            </div>
+
+            <div class="form-group full" id="profile-request-box">
+              <div id="profile-request-status" class="hidden" style="margin-bottom: 8px;"></div>
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                <span class="form-hint" style="margin: 0;">หากอีเมลหรือรหัสนักศึกษาผิด สามารถส่งคำขออนุญาตแก้ไขพร้อมระบุเหตุผลให้แอดมินตรวจสอบได้</span>
+                <button type="button" id="btn-open-profile-request" class="btn btn-soft btn-sm">ขออนุญาตแก้ไขอีเมล / รหัสนักศึกษา</button>
+              </div>
+              <div id="profile-request-panel" class="hidden" style="margin-top: 10px; padding: 12px 14px; background: var(--surface-soft); border: 1px solid var(--blue-200); border-radius: 10px;">
+                <div style="font-weight: 700; color: var(--blue-950); margin-bottom: 8px; font-size: 0.92rem;">ส่งคำขออนุญาตแก้ไขอีเมล / รหัสนักศึกษา</div>
+                <div id="profile-request-error" class="alert-box alert-error hidden" style="margin-bottom: 10px;"></div>
+                <div class="form-grid">
+                  <div class="form-group">
+                    <label class="form-label" for="req-new-email">อีเมลมหาวิทยาลัยใหม่</label>
+                    <input type="email" id="req-new-email" class="form-control" placeholder="เช่น s6710380217@pkru.ac.th">
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="req-new-student-id">รหัสนักศึกษาใหม่</label>
+                    <input type="text" id="req-new-student-id" class="form-control" placeholder="เช่น 6710380217">
+                  </div>
+                  <div class="form-group full">
+                    <label class="form-label" for="req-change-reason">เหตุผลที่ขอแก้ไขข้อมูล <span class="required-tag">* บังคับกรอก</span></label>
+                    <textarea id="req-change-reason" class="form-control" rows="2" placeholder="กรุณาระบุเหตุผล เช่น สมัครกรอกรหัสนักศึกษาผิด / เปลี่ยนรหัสย้ายคณะ (บังคับ)..."></textarea>
+                  </div>
+                </div>
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; flex-wrap: wrap;">
+                  <button type="button" id="btn-close-profile-request" class="btn btn-secondary btn-sm">ปิดช่องคำขอ</button>
+                  <button type="button" id="btn-submit-profile-request" class="btn btn-primary btn-sm">ส่งคำขออนุญาตแก้ไข</button>
+                </div>
+              </div>
             </div>
             <div class="form-group full">
               <label class="form-label" for="edit-fullname">ชื่อ - นามสกุล</label>
@@ -457,10 +492,58 @@
     </div>
   </div>
 
-  <script src="js/config.js?v=20261209g"></script>
-  <script src="js/store.js?v=20261209g"></script>
-  <script src="js/calendar.js?v=20261209g"></script>
-  <script src="js/student.js?v=20261209g"></script>
+  <!-- Modal ลืมรหัสผ่าน / ตั้งรหัสผ่านใหม่ -->
+  <div id="forgot-password-modal" class="modal-backdrop hidden">
+    <div class="modal-box" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3>ลืมรหัสผ่าน / ตั้งรหัสผ่านใหม่</h3>
+        <button type="button" class="modal-close" id="close-forgot-modal">&times;</button>
+      </div>
+      <form id="forgot-password-form" novalidate>
+        <div class="modal-body">
+          <p style="margin: 0 0 12px; font-size: 0.88rem; color: var(--text-muted); line-height: 1.55;">
+            กรอกอีเมลมหาวิทยาลัย รหัสนักศึกษา และเบอร์โทรศัพท์ที่ใช้ลงทะเบียนให้ตรงกันเพื่อสร้างรหัสผ่านใหม่
+          </p>
+          <div id="forgot-error-box" class="alert-box alert-error hidden" style="margin-bottom: 12px;"></div>
+          <div class="form-grid">
+            <div class="form-group full">
+              <label class="form-label" for="forgot-email">อีเมลมหาวิทยาลัย <span class="required-tag">*</span></label>
+              <input type="email" id="forgot-email" class="form-control" placeholder="เช่น s6612345678@pkru.ac.th" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="forgot-student-id">รหัสนักศึกษา <span class="required-tag">*</span></label>
+              <input type="text" id="forgot-student-id" class="form-control" placeholder="เช่น 6612345678" required>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="forgot-phone">เบอร์โทรศัพท์ที่ลงทะเบียน <span class="required-tag">*</span></label>
+              <input type="tel" id="forgot-phone" class="form-control" inputmode="tel" maxlength="15" placeholder="เช่น 0812345678" required>
+            </div>
+            <div class="form-group full">
+              <label class="form-label" for="forgot-new-password">รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร) <span class="required-tag">*</span></label>
+              <div class="input-with-toggle">
+                <input type="password" id="forgot-new-password" class="form-control" placeholder="ตั้งรหัสผ่านใหม่" required>
+                <button type="button" class="input-toggle-btn" data-toggle-pw="forgot-new-password">แสดง</button>
+              </div>
+            </div>
+            <div class="form-group full">
+              <label class="form-label" for="forgot-confirm-password">ยืนยันรหัสผ่านใหม่ <span class="required-tag">*</span></label>
+              <input type="password" id="forgot-confirm-password" class="form-control" placeholder="กรอกรหัสผ่านใหม่อีกครั้ง" required>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="cancel-forgot-modal">ยกเลิก</button>
+          <button type="submit" id="forgot-submit-btn" class="btn btn-primary">บันทึกรหัสผ่านใหม่</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <iframe id="stu-pdf-print-iframe" title="Student PDF Print Frame" style="position:fixed;width:0;height:0;border:0;visibility:hidden;pointer-events:none;"></iframe>
+  <script src="js/config.js?v=20261210h"></script>
+  <script src="js/store.js?v=20261210h"></script>
+  <script src="js/calendar.js?v=20261210h"></script>
+  <script src="js/student.js?v=20261210h"></script>
 </body>
 
 </html>

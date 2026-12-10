@@ -26,7 +26,7 @@ create table if not exists public.students (
   faculty text not null,
   major text not null,
   year text not null default '1',
-  avatar text not null,
+  avatar text not null default '',
   password_hash text not null,
   hours numeric(10, 2) not null default 0,
   manual_hours_offset numeric(10, 2) not null default 0,
@@ -90,11 +90,32 @@ create index if not exists idx_records_activity_id on public.records (activity_i
 create index if not exists idx_records_status on public.records (status);
 create index if not exists idx_activities_date on public.activities (date);
 
+create table if not exists public.profile_requests (
+  id text primary key,
+  student_id text not null references public.students(id) on delete cascade,
+  current_email text not null default '',
+  current_student_id text not null default '',
+  requested_email text not null default '',
+  requested_student_id text not null default '',
+  reason text not null default '',
+  status text not null default 'pending' check (status in ('pending', 'approved', 'rejected')),
+  admin_note text not null default '',
+  reviewed_at text not null default '',
+  created_at text not null
+);
+
+create index if not exists idx_profile_requests_student_id on public.profile_requests (student_id);
+create index if not exists idx_profile_requests_status on public.profile_requests (status);
+create unique index if not exists idx_profile_requests_one_pending
+  on public.profile_requests (student_id)
+  where status = 'pending';
+
 -- เปิด Row Level Security และอนุญาตให้เว็บเชื่อมต่อด้วย Anon Key ได้
 alter table public.app_settings enable row level security;
 alter table public.students enable row level security;
 alter table public.activities enable row level security;
 alter table public.records enable row level security;
+alter table public.profile_requests enable row level security;
 
 drop policy if exists "pkru_app_settings_all" on public.app_settings;
 create policy "pkru_app_settings_all" on public.app_settings
@@ -112,8 +133,12 @@ drop policy if exists "pkru_records_all" on public.records;
 create policy "pkru_records_all" on public.records
   for all to anon, authenticated using (true) with check (true);
 
+drop policy if exists "pkru_profile_requests_all" on public.profile_requests;
+create policy "pkru_profile_requests_all" on public.profile_requests
+  for all to anon, authenticated using (true) with check (true);
+
 grant usage on schema public to anon, authenticated;
-grant all on public.app_settings, public.students, public.activities, public.records to anon, authenticated;
+grant all on public.app_settings, public.students, public.activities, public.records, public.profile_requests to anon, authenticated;
 
 -- ค่าเริ่มต้นการตั้งค่าระบบ (ไม่มีข้อมูลนักศึกษา กิจกรรม หรือชั่วโมงจำลอง)
 insert into public.app_settings (
@@ -147,13 +172,14 @@ alter table public.app_settings replica identity full;
 alter table public.students replica identity full;
 alter table public.activities replica identity full;
 alter table public.records replica identity full;
+alter table public.profile_requests replica identity full;
 
 do $$
 declare
   tbl text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    foreach tbl in array array['app_settings', 'students', 'activities', 'records'] loop
+    foreach tbl in array array['app_settings', 'students', 'activities', 'records', 'profile_requests'] loop
       begin
         execute format('alter publication supabase_realtime add table public.%I', tbl);
     exception
@@ -859,6 +885,188 @@ drop trigger if exists trg_pkru_students_avatar_guard on public.students;
 create trigger trg_pkru_students_avatar_guard
   before insert or update of avatar on public.students
   for each row execute function public.pkru_trg_guard_student_avatar();
+
+-- 10) ระบบคำขออนุญาตแก้ไขข้อมูลสำคัญ (อีเมลมหาวิทยาลัย / รหัสนักศึกษา) พร้อมเหตุผลบังคับ
+create or replace function public.pkru_submit_profile_request(
+  p_req_id text,
+  p_student_id text,
+  p_requested_email text,
+  p_requested_student_id text,
+  p_reason text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_stu public.students%rowtype;
+  v_req_email text := lower(btrim(coalesce(p_requested_email, '')));
+  v_req_stu_id text := btrim(coalesce(p_requested_student_id, ''));
+  v_reason text := btrim(coalesce(p_reason, ''));
+  v_now text := to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+begin
+  select * into v_stu from public.students where id = p_student_id for update;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'ไม่พบข้อมูลนักศึกษา');
+  end if;
+
+  if v_reason = '' then
+    return jsonb_build_object('ok', false, 'error', 'กรุณาระบุเหตุผลในการขอแก้ไขข้อมูล (บังคับกรอก)');
+  end if;
+
+  if v_req_email = '' then
+    v_req_email := lower(btrim(v_stu.email));
+  end if;
+  if v_req_stu_id = '' then
+    v_req_stu_id := btrim(v_stu.student_id);
+  end if;
+
+  if v_req_email = lower(btrim(v_stu.email)) and v_req_stu_id = btrim(v_stu.student_id) then
+    return jsonb_build_object('ok', false, 'error', 'กรุณาระบุอีเมลมหาวิทยาลัยหรือรหัสนักศึกษาใหม่ที่แตกต่างจากเดิมอย่างน้อย 1 รายการ');
+  end if;
+
+  if exists (select 1 from public.profile_requests where student_id = p_student_id and status = 'pending') then
+    return jsonb_build_object('ok', false, 'error', 'คุณมีคำขอแก้ไขข้อมูลที่รอแอดมินพิจารณาอยู่แล้ว');
+  end if;
+
+  if v_req_email <> lower(btrim(v_stu.email)) and exists (select 1 from public.students where id <> p_student_id and lower(email) = v_req_email) then
+    return jsonb_build_object('ok', false, 'error', 'อีเมลมหาวิทยาลัยใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+  end if;
+
+  if v_req_stu_id <> btrim(v_stu.student_id) and exists (select 1 from public.students where id <> p_student_id and student_id = v_req_stu_id) then
+    return jsonb_build_object('ok', false, 'error', 'รหัสนักศึกษาใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว');
+  end if;
+
+  insert into public.profile_requests (
+    id, student_id, current_email, current_student_id, requested_email, requested_student_id, reason, status, admin_note, reviewed_at, created_at
+  )
+  values (
+    p_req_id, p_student_id, v_stu.email, v_stu.student_id, v_req_email, v_req_stu_id, v_reason, 'pending', '', '', v_now
+  );
+
+  return jsonb_build_object('ok', true, 'id', p_req_id);
+end;
+$$;
+
+create or replace function public.pkru_review_profile_request(
+  p_req_id text,
+  p_decision text,
+  p_admin_note text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_req public.profile_requests%rowtype;
+  v_stu public.students%rowtype;
+  v_dec text := lower(btrim(coalesce(p_decision, '')));
+  v_note text := btrim(coalesce(p_admin_note, ''));
+  v_now text := to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  v_new_email text;
+  v_new_stu_id text;
+begin
+  if v_dec not in ('approved', 'rejected') then
+    return jsonb_build_object('ok', false, 'error', 'ผลการพิจารณาไม่ถูกต้อง');
+  end if;
+
+  select * into v_req from public.profile_requests where id = p_req_id for update;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'ไม่พบคำขอแก้ไขข้อมูลนี้');
+  end if;
+
+  if v_req.status <> 'pending' then
+    return jsonb_build_object('ok', false, 'error', 'คำขอนี้ถูกพิจารณาไปแล้ว');
+  end if;
+
+  if v_dec = 'approved' then
+    select * into v_stu from public.students where id = v_req.student_id for update;
+    if not found then
+      return jsonb_build_object('ok', false, 'error', 'ไม่พบข้อมูลนักศึกษาเจ้าของคำขอ');
+    end if;
+
+    v_new_email := coalesce(nullif(lower(btrim(v_req.requested_email)), ''), lower(btrim(v_stu.email)));
+    v_new_stu_id := coalesce(nullif(btrim(v_req.requested_student_id), ''), btrim(v_stu.student_id));
+
+    if exists (select 1 from public.students where id <> v_stu.id and lower(email) = v_new_email) then
+      return jsonb_build_object('ok', false, 'error', 'อีเมลมหาวิทยาลัยใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว ไม่สามารถอนุมัติได้');
+    end if;
+    if exists (select 1 from public.students where id <> v_stu.id and student_id = v_new_stu_id) then
+      return jsonb_build_object('ok', false, 'error', 'รหัสนักศึกษาใหม่นี้มีผู้ใช้งานอื่นในระบบแล้ว ไม่สามารถอนุมัติได้');
+    end if;
+
+    update public.students
+       set email = v_new_email,
+           student_id = v_new_stu_id
+     where id = v_stu.id;
+
+    update public.records
+       set applicant_email = v_new_email,
+           applicant_student_id = v_new_stu_id
+     where student_id = v_stu.id;
+  end if;
+
+  update public.profile_requests
+     set status = v_dec,
+         admin_note = v_note,
+         reviewed_at = v_now
+   where id = p_req_id;
+
+  return jsonb_build_object('ok', true, 'status', v_dec);
+end;
+$$;
+
+create or replace function public.pkru_reset_student_password(
+  p_email text,
+  p_student_id text,
+  p_phone text,
+  p_new_password_hash text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_stu public.students%rowtype;
+  v_email text := lower(btrim(coalesce(p_email, '')));
+  v_stu_id text := btrim(coalesce(p_student_id, ''));
+  v_phone text := regexp_replace(coalesce(p_phone, ''), '[^0-9]+', '', 'g');
+  v_hash text := lower(btrim(coalesce(p_new_password_hash, '')));
+begin
+  if v_email = '' or v_stu_id = '' or v_phone = '' then
+    return jsonb_build_object('ok', false, 'error', 'กรุณากรอกอีเมล รหัสนักศึกษา และเบอร์โทรศัพท์ให้ครบถ้วน');
+  end if;
+  if v_hash !~ '^[a-f0-9]{64}$' then
+    return jsonb_build_object('ok', false, 'error', 'รูปแบบรหัสผ่านใหม่ไม่ถูกต้อง');
+  end if;
+
+  select * into v_stu
+  from public.students
+  where lower(btrim(email)) = v_email
+    and btrim(student_id) = v_stu_id
+  for update;
+
+  if not found or coalesce(regexp_replace(v_stu.phone, '[^0-9]+', '', 'g'), '') = ''
+     or regexp_replace(v_stu.phone, '[^0-9]+', '', 'g') <> v_phone then
+    return jsonb_build_object('ok', false, 'error', 'ไม่พบข้อมูลนักศึกษาที่อีเมล รหัสนักศึกษา และเบอร์โทรศัพท์ตรงกัน');
+  end if;
+
+  update public.students
+     set password_hash = v_hash
+   where id = v_stu.id;
+
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+grant execute on function
+  public.pkru_submit_profile_request(text, text, text, text, text),
+  public.pkru_review_profile_request(text, text, text),
+  public.pkru_reset_student_password(text, text, text, text)
+to anon, authenticated;
 
 -- ปรับข้อมูลชั่วโมงและสถานะเปิด/ปิดรับสมัครที่มีอยู่ให้ตรงกันทันที
 do $$
