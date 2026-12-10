@@ -1934,21 +1934,21 @@
 
   function buildRosterExportData(items, { format, includeSignature, numericIndex }) {
     const isPdf = format === 'pdf';
-    const headers = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-สกุล', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี'];
+    const headers = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-สกุล', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี', 'เบอร์โทรศัพท์'];
     if (isPdf) {
       if (includeSignature) headers.push('ลายมือชื่อ');
     } else {
-      headers.push('เบอร์โทรศัพท์', 'อีเมล');
+      headers.push('อีเมล');
     }
 
     const rows = items.map((item, idx) => {
       const c = mapRosterItemToContact(item);
       const indexCell = numericIndex ? { type: 'number', value: idx + 1 } : String(idx + 1);
-      const row = [indexCell, c.studentId, c.fullName, c.faculty, c.major, c.year];
+      const row = [indexCell, c.studentId, c.fullName, c.faculty, c.major, c.year, c.phone];
       if (isPdf) {
         if (includeSignature) row.push('');
       } else {
-        row.push(c.phone, c.email);
+        row.push(c.email);
       }
       return row;
     });
@@ -1957,11 +1957,12 @@
   }
 
   const PDF_ROSTER_COL_STYLES = {
-    0: 'width: 44px; text-align: center; white-space: nowrap;',
-    1: 'width: 105px; white-space: nowrap;',
-    2: 'min-width: 195px; width: 215px;',
-    3: 'width: 195px;',
-    5: 'width: 50px; text-align: center; white-space: nowrap;'
+    0: 'width: 40px; text-align: center; white-space: nowrap;',
+    1: 'width: 98px; white-space: nowrap;',
+    2: 'min-width: 185px; width: 205px;',
+    3: 'width: 175px;',
+    5: 'width: 46px; text-align: center; white-space: nowrap;',
+    6: 'width: 96px; white-space: nowrap;'
   };
 
   function runExportParticipantsFile() {
@@ -1993,7 +1994,7 @@
       const termLabel = U.getActivityTermLabel(act, store.db && store.db.settings);
       const colStyles = { ...PDF_ROSTER_COL_STYLES };
       if (includeSignature) {
-        colStyles[pdfHeaders.length - 1] = 'width: 155px; height: 28px; white-space: nowrap;';
+        colStyles[pdfHeaders.length - 1] = 'width: 135px; height: 28px; white-space: nowrap;';
       }
       els.exportParticipantsModal.classList.add('hidden');
       openPrintPdfReport({
@@ -2053,7 +2054,7 @@
         landscape: true,
         colStyles: {
           ...PDF_ROSTER_COL_STYLES,
-          6: 'width: 155px; height: 28px; white-space: nowrap;'
+          [headers.length - 1]: 'width: 135px; height: 28px; white-space: nowrap;'
         },
         headers,
         rows
