@@ -1926,9 +1926,7 @@
     const list = getFilteredActivityParticipants(
       act.id,
       scope,
-      format === 'pdf'
-        ? ['year', 'faculty', 'major', 'studentId']
-        : ['major', 'faculty', 'year', 'studentId']
+      ['year', 'faculty', 'major', 'studentId']
     );
     if (!list.length) {
       U.showToast('ไม่พบรายชื่อนักศึกษาตามเงื่อนไขที่เลือก', 'error');
@@ -1996,20 +1994,16 @@
     const headers = [
       'ลำดับ',
       'รหัสนักศึกษา',
-      'ชื่อ - นามสกุล',
+      'ชื่อ-สกุล',
       'คณะ / วิทยาลัย',
       'สาขาวิชา',
       'ชั้นปี',
       'เบอร์โทรศัพท์',
-      'อีเมลมหาวิทยาลัย',
-      'สถานะการเข้าร่วม',
-      'ชั่วโมง',
-      'หมายเหตุ'
+      'อีเมล'
     ];
 
     const rows = list.map((r, idx) => {
       const stu = getStudentById(r.studentId);
-      const meta = U.getRecordStatusMeta(r.status);
       return [
         { type: 'number', value: idx + 1 },
         String(r.applicantStudentId || (stu ? stu.studentId : '') || '-'),
@@ -2018,10 +2012,7 @@
         String(r.applicantMajor || (stu ? stu.major : '') || '-'),
         String(r.applicantYear || (stu ? stu.year : '') || '-'),
         String(r.applicantPhone || (stu ? stu.phone : '') || '-'),
-        String(r.applicantEmail || (stu ? stu.email : '') || '-'),
-        meta.label,
-        { type: 'number', value: U.roundHours(r.hours || 0) },
-        String(r.applicantNote || r.note || '-')
+        String(r.applicantEmail || (stu ? stu.email : '') || '-')
       ];
     });
 
@@ -2030,16 +2021,18 @@
   }
 
   function buildStudentReportDataset(numericHours, pdfCompact) {
-    const sortedStudents = (store.db.students || []).slice().sort(compareYearMajorFacultyId);
+    const sortedStudents = (store.db.students || [])
+      .slice()
+      .sort((a, b) => compareParticipantExportOrder(a, b, ['year', 'faculty', 'major', 'studentId']));
     if (pdfCompact) {
-      const headers = ['ลำดับ', 'รหัสนักศึกษา', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี', 'อีเมล', 'ลายมือชื่อ'];
+      const headers = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-สกุล', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี', 'ลายมือชื่อ'];
       const rows = sortedStudents.map((s, idx) => [
         String(idx + 1),
         s.studentId,
+        s.fullName,
         s.faculty,
         s.major,
         s.year,
-        s.email,
         ''
       ]);
       return { headers, rows };
@@ -2073,16 +2066,17 @@
     if (format === 'pdf') {
       const { headers, rows } = buildStudentReportDataset(false, true);
       openPrintPdfReport({
-        title: 'รายชื่อนักศึกษา (เรียงตามชั้นปี สาขา และคณะ)',
+        title: 'รายชื่อนักศึกษา (เรียงตามชั้นปี คณะ และสาขา)',
         subtitle: (store.db.settings && store.db.settings.currentSemester) || '',
         docFilename: fileBase,
         landscape: true,
         colStyles: {
-          0: 'width: 48px; text-align: center; white-space: nowrap;',
+          0: 'width: 44px; text-align: center; white-space: nowrap;',
           1: 'width: 105px; white-space: nowrap;',
-          4: 'width: 50px; text-align: center; white-space: nowrap;',
-          5: 'width: 195px; word-break: break-word;',
-          6: 'width: 145px; height: 28px; white-space: nowrap;'
+          2: 'min-width: 195px; width: 215px;',
+          3: 'width: 195px;',
+          5: 'width: 50px; text-align: center; white-space: nowrap;',
+          6: 'width: 155px; height: 28px; white-space: nowrap;'
         },
         headers,
         rows
