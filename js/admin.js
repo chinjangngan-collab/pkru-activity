@@ -1918,6 +1918,52 @@
     els.exportParticipantsModal.classList.remove('hidden');
   }
 
+  function mapRosterItemToContact(item) {
+    const isRecord = item && item.activityId !== undefined;
+    const stu = isRecord ? getStudentById(item.studentId) : item;
+    return {
+      studentId: String((isRecord ? item.applicantStudentId : '') || (stu ? stu.studentId : '') || '-'),
+      fullName: String((isRecord ? item.applicantName : '') || (stu ? stu.fullName : '') || '-'),
+      faculty: String((isRecord ? item.applicantFaculty : '') || (stu ? stu.faculty : '') || '-'),
+      major: String((isRecord ? item.applicantMajor : '') || (stu ? stu.major : '') || '-'),
+      year: String((isRecord ? item.applicantYear : '') || (stu ? stu.year : '') || '-'),
+      phone: String((isRecord ? item.applicantPhone : '') || (stu ? stu.phone : '') || '-'),
+      email: String((isRecord ? item.applicantEmail : '') || (stu ? stu.email : '') || '-')
+    };
+  }
+
+  function buildRosterExportData(items, { format, includeSignature, numericIndex }) {
+    const isPdf = format === 'pdf';
+    const headers = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-สกุล', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี'];
+    if (isPdf) {
+      if (includeSignature) headers.push('ลายมือชื่อ');
+    } else {
+      headers.push('เบอร์โทรศัพท์', 'อีเมล');
+    }
+
+    const rows = items.map((item, idx) => {
+      const c = mapRosterItemToContact(item);
+      const indexCell = numericIndex ? { type: 'number', value: idx + 1 } : String(idx + 1);
+      const row = [indexCell, c.studentId, c.fullName, c.faculty, c.major, c.year];
+      if (isPdf) {
+        if (includeSignature) row.push('');
+      } else {
+        row.push(c.phone, c.email);
+      }
+      return row;
+    });
+
+    return { headers, rows };
+  }
+
+  const PDF_ROSTER_COL_STYLES = {
+    0: 'width: 44px; text-align: center; white-space: nowrap;',
+    1: 'width: 105px; white-space: nowrap;',
+    2: 'min-width: 195px; width: 215px;',
+    3: 'width: 195px;',
+    5: 'width: 50px; text-align: center; white-space: nowrap;'
+  };
+
   function runExportParticipantsFile() {
     const act = (store.db.activities || []).find((a) => a.id === activeExportActivityId);
     if (!act) return;
@@ -1938,35 +1984,14 @@
     const fileBase = `รายชื่อนักศึกษา-${safeTitle}-${U.todayIso()}`;
 
     if (format === 'pdf') {
-      const pdfHeaders = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-สกุล', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี'];
-      if (includeSignature) {
-        pdfHeaders.push('ลายมือชื่อ');
-      }
-
-      const pdfRows = list.map((r, idx) => {
-        const stu = getStudentById(r.studentId);
-        const row = [
-          String(idx + 1),
-          String(r.applicantStudentId || (stu ? stu.studentId : '') || '-'),
-          String(r.applicantName || (stu ? stu.fullName : '') || '-'),
-          String(r.applicantFaculty || (stu ? stu.faculty : '') || '-'),
-          String(r.applicantMajor || (stu ? stu.major : '') || '-'),
-          String(r.applicantYear || (stu ? stu.year : '') || '-')
-        ];
-        if (includeSignature) {
-          row.push('');
-        }
-        return row;
+      const { headers: pdfHeaders, rows: pdfRows } = buildRosterExportData(list, {
+        format: 'pdf',
+        includeSignature,
+        numericIndex: false
       });
 
       const termLabel = U.getActivityTermLabel(act, store.db && store.db.settings);
-      const colStyles = {
-        0: 'width: 44px; text-align: center; white-space: nowrap;',
-        1: 'width: 105px; white-space: nowrap;',
-        2: 'min-width: 195px; width: 215px;',
-        3: 'width: 195px;',
-        5: 'width: 50px; text-align: center; white-space: nowrap;'
-      };
+      const colStyles = { ...PDF_ROSTER_COL_STYLES };
       if (includeSignature) {
         colStyles[pdfHeaders.length - 1] = 'width: 155px; height: 28px; white-space: nowrap;';
       }
@@ -1991,69 +2016,25 @@
       return;
     }
 
-    const headers = [
-      'ลำดับ',
-      'รหัสนักศึกษา',
-      'ชื่อ-สกุล',
-      'คณะ / วิทยาลัย',
-      'สาขาวิชา',
-      'ชั้นปี',
-      'เบอร์โทรศัพท์',
-      'อีเมล'
-    ];
-
-    const rows = list.map((r, idx) => {
-      const stu = getStudentById(r.studentId);
-      return [
-        { type: 'number', value: idx + 1 },
-        String(r.applicantStudentId || (stu ? stu.studentId : '') || '-'),
-        String(r.applicantName || (stu ? stu.fullName : '') || '-'),
-        String(r.applicantFaculty || (stu ? stu.faculty : '') || '-'),
-        String(r.applicantMajor || (stu ? stu.major : '') || '-'),
-        String(r.applicantYear || (stu ? stu.year : '') || '-'),
-        String(r.applicantPhone || (stu ? stu.phone : '') || '-'),
-        String(r.applicantEmail || (stu ? stu.email : '') || '-')
-      ];
+    const { headers, rows } = buildRosterExportData(list, {
+      format: 'xlsx',
+      includeSignature: false,
+      numericIndex: true
     });
 
     downloadXlsx('รายชื่อนักศึกษา', headers, rows, `${fileBase}.xlsx`, `บันทึกรายชื่อ ${list.length} คน เป็น Excel (.xlsx) เรียบร้อยแล้ว`);
     els.exportParticipantsModal.classList.add('hidden');
   }
 
-  function buildStudentReportDataset(numericHours, pdfCompact) {
+  function buildStudentReportDataset(numericIndex, pdfCompact) {
     const sortedStudents = (store.db.students || [])
       .slice()
       .sort((a, b) => compareParticipantExportOrder(a, b, ['year', 'faculty', 'major', 'studentId']));
-    if (pdfCompact) {
-      const headers = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-สกุล', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี', 'ลายมือชื่อ'];
-      const rows = sortedStudents.map((s, idx) => [
-        String(idx + 1),
-        s.studentId,
-        s.fullName,
-        s.faculty,
-        s.major,
-        s.year,
-        ''
-      ]);
-      return { headers, rows };
-    }
-    const headers = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-นามสกุล', 'อีเมลมหาวิทยาลัย', 'เบอร์โทรศัพท์', 'คณะ', 'สาขาวิชา', 'ชั้นปี', 'ชั่วโมง', 'สถานะบัญชี', 'ระยะเวลาแบน', 'วันหมดอายุแบน', 'เหตุผลการแบน'];
-    const rows = sortedStudents.map((s, idx) => [
-      numericHours ? { type: 'number', value: idx + 1 } : idx + 1,
-      s.studentId,
-      s.fullName,
-      s.email,
-      s.phone || '',
-      s.faculty,
-      s.major,
-      s.year,
-      numericHours ? { type: 'number', value: U.roundHours(s.hours || 0) } : U.formatHours(s.hours || 0),
-      s.isBanned ? 'ถูกแบน' : 'ปกติ',
-      s.isBanned ? U.formatBanDurationText(s) : '-',
-      s.isBanned && s.banUntil ? U.formatDateTimeThai(s.banUntil) : '-',
-      s.banReason || ''
-    ]);
-    return { headers, rows };
+    return buildRosterExportData(sortedStudents, {
+      format: pdfCompact ? 'pdf' : 'xlsx',
+      includeSignature: Boolean(pdfCompact),
+      numericIndex: Boolean(numericIndex)
+    });
   }
 
   function exportStudentsReport(format) {
@@ -2071,11 +2052,7 @@
         docFilename: fileBase,
         landscape: true,
         colStyles: {
-          0: 'width: 44px; text-align: center; white-space: nowrap;',
-          1: 'width: 105px; white-space: nowrap;',
-          2: 'min-width: 195px; width: 215px;',
-          3: 'width: 195px;',
-          5: 'width: 50px; text-align: center; white-space: nowrap;',
+          ...PDF_ROSTER_COL_STYLES,
           6: 'width: 155px; height: 28px; white-space: nowrap;'
         },
         headers,
