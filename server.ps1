@@ -1,4 +1,4 @@
-﻿param(
+param(
     [int]$Port = 8080,
     [switch]$NoOpenBrowser
 )
@@ -1083,8 +1083,16 @@ function Invoke-ApiRequest {
                 Send-JsonResponse $Stream 404 @{ ok = $false; error = 'ไม่พบรายการลงทะเบียน' }
                 return
             }
-            if ($target['status'] -ne 'pending') {
-                Send-JsonResponse $Stream 400 @{ ok = $false; error = 'ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว' }
+            if ($target['status'] -notin @('pending', 'registered')) {
+                Send-JsonResponse $Stream 400 @{ ok = $false; error = 'ไม่สามารถยกเลิกกิจกรรมที่ทำกิจกรรมสำเร็จแล้วได้' }
+                return
+            }
+            $actTarget = if ($target['activityId']) { $db.activities | Where-Object { $_['id'] -eq $target['activityId'] } | Select-Object -First 1 } else { $null }
+            $actDateRaw = if ($actTarget -and $actTarget['date']) { [string]$actTarget['date'] } else { [string]$target['date'] }
+            $actDateStr = if ($actDateRaw.Length -ge 10) { $actDateRaw.Substring(0, 10) } else { $actDateRaw }
+            $todayTh = [DateTime]::UtcNow.AddHours(7).ToString('yyyy-MM-dd')
+            if ($actDateStr -match '^\d{4}-\d{2}-\d{2}$' -and $todayTh -ge $actDateStr) {
+                Send-JsonResponse $Stream 400 @{ ok = $false; error = 'ถึงวันจัดกิจกรรมแล้ว ไม่สามารถยกเลิกได้ (ยกเลิกได้เฉพาะก่อนถึงวันกิจกรรม)' }
                 return
             }
             $recList = New-Object System.Collections.ArrayList
@@ -1093,6 +1101,7 @@ function Invoke-ApiRequest {
             }
             $db['records'] = $recList
             [void](Sync-ActivityCapacityStatuses $db)
+            [void](Sync-StudentCollectedHours $db)
             Save-Database $db
             Send-JsonResponse $Stream 200 @{ ok = $true; db = (Get-PublicDbView $db) }
             return

@@ -538,6 +538,8 @@ set search_path = public
 as $$
 declare
   v_rec public.records%rowtype;
+  v_act_date text;
+  v_today_th date := (now() at time zone 'Asia/Bangkok')::date;
 begin
   select * into v_rec
   from public.records
@@ -548,8 +550,19 @@ begin
     return jsonb_build_object('ok', false, 'error', 'ไม่พบรายการลงทะเบียน');
   end if;
 
-  if v_rec.status <> 'pending' then
-    return jsonb_build_object('ok', false, 'error', 'ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว');
+  if v_rec.status not in ('pending', 'registered') then
+    return jsonb_build_object('ok', false, 'error', 'ไม่สามารถยกเลิกกิจกรรมที่ทำกิจกรรมสำเร็จแล้วได้');
+  end if;
+
+  if v_rec.activity_id is not null then
+    select date into v_act_date
+    from public.activities
+    where id = v_rec.activity_id;
+  end if;
+  v_act_date := left(coalesce(nullif(v_act_date, ''), v_rec.date, ''), 10);
+
+  if v_act_date ~ '^\d{4}-\d{2}-\d{2}$' and v_today_th >= v_act_date::date then
+    return jsonb_build_object('ok', false, 'error', 'ถึงวันจัดกิจกรรมแล้ว ไม่สามารถยกเลิกได้ (ยกเลิกได้เฉพาะก่อนถึงวันกิจกรรม)');
   end if;
 
   delete from public.records where id = p_record_id;
