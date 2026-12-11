@@ -412,10 +412,15 @@
         if (myRec) {
           if (myRec.status === 'approved') {
             actionHtml = '<span class="badge badge-success">✓ เข้าร่วมจบงานแล้ว</span>';
-          } else if (myRec.status === 'registered') {
-            actionHtml = '<span class="badge badge-blue">✓ อนุมัติสมัครแล้ว (รอเช็คชื่อจบงาน)</span>';
           } else {
-            actionHtml = `<button type="button" class="btn btn-danger-soft btn-sm" data-cancel-rec="${U.escapeHtml(myRec.id)}">รออนุมัติสมัคร (ยกเลิก)</button>`;
+            const badgeHtml = myRec.status === 'registered'
+              ? '<span class="badge badge-blue">✓ อนุมัติสมัครแล้ว (รอเช็คชื่อจบงาน)</span>'
+              : '<span class="badge badge-warning">รออนุมัติสมัคร</span>';
+            const cancelCheck = U.canStudentCancelRecord(myRec, act);
+            const cancelBtnHtml = cancelCheck.allowed
+              ? `<button type="button" class="btn btn-danger-soft btn-sm" data-cancel-rec="${U.escapeHtml(myRec.id)}">ยกเลิกกิจกรรม</button>`
+              : `<button type="button" class="btn btn-secondary btn-sm" disabled title="${U.escapeHtml(cancelCheck.reason)}">ยกเลิกกิจกรรม (ถึงวันงานแล้ว)</button>`;
+            actionHtml = `${badgeHtml} ${cancelBtnHtml}`;
           }
         } else if (act.status !== 'open') {
           const closedLabel = act.status === 'completed'
@@ -453,7 +458,7 @@
                 <div><strong>ผู้ลงทะเบียน:</strong> ${U.escapeHtml(capText)}</div>
               </div>
             </div>
-            <div class="activity-card-foot" style="justify-content: flex-end;">
+            <div class="activity-card-foot" style="justify-content: flex-end; gap: 8px; flex-wrap: wrap;">
               ${actionHtml}
             </div>
           </article>
@@ -516,9 +521,12 @@
 <meta charset="UTF-8">
 <title>หลักฐานการเข้าร่วมกิจกรรม_${U.escapeHtml(student.studentId || '')}</title>
 <style>
-  @page { size: A4 portrait; margin: 14mm 12mm; }
-  * { box-sizing: border-box; }
+  @page { size: A4 portrait; margin: 0; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { font-family: 'Sarabun', 'TH Sarabun New', 'Tahoma', 'Noto Sans Thai', sans-serif; color: #0f172a; margin: 0; font-size: 13px; line-height: 1.45; }
+  .pdf-page-shell { width: 100%; border-collapse: collapse; }
+  .pdf-page-spacer td { height: 14mm; border: 0; padding: 0; background: transparent; }
+  .pdf-sheet-cell { padding: 0 12mm; border: 0; vertical-align: top; }
   .header { border-bottom: 2px solid #0f172a; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
   .header h1 { margin: 0 0 3px; font-size: 18px; color: #0f172a; }
   .header p { margin: 0; font-size: 12px; color: #475569; }
@@ -533,9 +541,9 @@
   .hours-box .cap { font-size: 11px; color: #475569; }
   .summary-row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .sum-pill { border: 1px solid #e2e8f0; border-radius: 6px; padding: 5px 10px; font-size: 12px; background: #ffffff; }
-  table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
-  th, td { border: 1px solid #cbd5e1; padding: 6px 7px; vertical-align: top; text-align: left; font-size: 12px; word-break: break-word; }
-  thead th { background: #e2e8f0; color: #0f172a; font-weight: 700; text-align: center; }
+  .data-grid { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+  .data-grid th, .data-grid td { border: 1px solid #cbd5e1; padding: 6px 7px; vertical-align: top; text-align: left; font-size: 12px; word-break: normal; overflow-wrap: break-word; }
+  .data-grid thead th { background: #e2e8f0; color: #0f172a; font-weight: 700; text-align: center; }
   .col-center { text-align: center; white-space: nowrap; }
   .sub { font-size: 11px; color: #64748b; margin-top: 2px; }
   .status-pill { display: inline-block; border: 1px solid; border-radius: 999px; padding: 1px 7px; font-size: 11px; font-weight: 600; }
@@ -546,6 +554,11 @@
 </style>
 </head>
 <body>
+  <table class="pdf-page-shell">
+    <thead class="pdf-page-spacer"><tr><td>&nbsp;</td></tr></thead>
+    <tbody>
+      <tr>
+        <td class="pdf-sheet-cell">
   <div class="header">
     <div>
       <h1>หลักฐานการเข้าร่วมกิจกรรมนักศึกษา</h1>
@@ -583,7 +596,7 @@
     <div class="sum-pill">รวมชั่วโมงที่รับรองในเอกสารนี้: <strong>${U.escapeHtml(U.formatHours(approvedHours))}</strong> ชั่วโมง</div>
   </div>
 
-  <table>
+  <table class="data-grid">
     <thead>
       <tr>
         <th style="width:36px;">ลำดับ</th>
@@ -616,6 +629,11 @@
       <div>เจ้าหน้าที่งานบริการและสวัสดิการนักศึกษา</div>
     </div>
   </div>
+        </td>
+      </tr>
+    </tbody>
+    <tfoot class="pdf-page-spacer"><tr><td>&nbsp;</td></tr></tfoot>
+  </table>
 </body>
 </html>`;
   }
@@ -684,10 +702,13 @@
           : 'color: var(--text-muted);';
 
         let manageHtml = '<span class="cell-sub">-</span>';
-        if (r.status === 'pending') {
-          manageHtml = `<button type="button" class="btn btn-danger-soft btn-sm" data-cancel-rec="${U.escapeHtml(r.id)}">ยกเลิก</button>`;
-        } else if (r.status === 'approved') {
+        if (r.status === 'approved') {
           manageHtml = `<button type="button" class="btn btn-soft btn-sm" data-print-proof="${U.escapeHtml(r.id)}">หลักฐาน PDF</button>`;
+        } else if (r.status === 'pending' || r.status === 'registered') {
+          const cancelCheck = U.canStudentCancelRecord(r, store.db && store.db.activities);
+          manageHtml = cancelCheck.allowed
+            ? `<button type="button" class="btn btn-danger-soft btn-sm" data-cancel-rec="${U.escapeHtml(r.id)}">ยกเลิกกิจกรรม</button>`
+            : `<button type="button" class="btn btn-secondary btn-sm" disabled title="${U.escapeHtml(cancelCheck.reason)}">ถึงวันกิจกรรมแล้ว</button>`;
         }
 
         return `
@@ -1264,20 +1285,7 @@
 
       const cancelBtn = e.target.closest('[data-cancel-rec]');
       if (cancelBtn) {
-        if (cancelBtn.disabled) return;
-        const student = getCurrentStudent();
-        if (!student) return;
-        if (!confirm('ต้องการยกเลิกการลงทะเบียนกิจกรรมนี้ใช่หรือไม่?')) return;
-        cancelBtn.disabled = true;
-        try {
-          await store.cancelActivityRegistration(student.id, cancelBtn.dataset.cancelRec);
-          U.showToast('ยกเลิกการลงทะเบียนแล้ว', 'info');
-          renderStudentView();
-        } catch (err) {
-          await handleStudentActionError(err);
-        } finally {
-          cancelBtn.disabled = false;
-        }
+        await confirmAndCancelRegistration(cancelBtn.dataset.cancelRec, cancelBtn);
       }
     });
 
@@ -1493,6 +1501,29 @@
     }
   }
 
+  async function confirmAndCancelRegistration(recordId, triggerBtn) {
+    if (triggerBtn && triggerBtn.disabled) return;
+    const student = getCurrentStudent();
+    if (!student) return;
+    const targetRec = (store.db.records || []).find((r) => r.id === recordId && r.studentId === student.id);
+    const cancelCheck = U.canStudentCancelRecord(targetRec, store.db && store.db.activities);
+    if (!cancelCheck.allowed) {
+      U.showToast(cancelCheck.reason, 'error');
+      return;
+    }
+    if (!confirm('ต้องการยกเลิกการลงทะเบียนกิจกรรมนี้ใช่หรือไม่?')) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      await store.cancelActivityRegistration(student.id, recordId);
+      U.showToast('ยกเลิกกิจกรรมเรียบร้อยแล้ว', 'info');
+      renderStudentView();
+    } catch (err) {
+      await handleStudentActionError(err);
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
   async function init() {
     populateSelectOptions();
     studentCalendar = new window.ActivityCalendar(els.calendarRoot, {
@@ -1504,16 +1535,7 @@
         openActivityDetailModal(activityId);
       },
       onCancelRecord: async (recordId) => {
-        const student = getCurrentStudent();
-        if (!student) return;
-        if (!confirm('ต้องการยกเลิกการลงทะเบียนกิจกรรมนี้ใช่หรือไม่?')) return;
-        try {
-          await store.cancelActivityRegistration(student.id, recordId);
-          U.showToast('ยกเลิกการลงทะเบียนแล้ว', 'info');
-          renderStudentView();
-        } catch (err) {
-          await handleStudentActionError(err);
-        }
+        await confirmAndCancelRegistration(recordId, null);
       }
     });
     let savedId = null;

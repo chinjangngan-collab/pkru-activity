@@ -130,10 +130,15 @@
               if (myRec) {
                 if (myRec.status === 'approved') {
                   actionHtml = '<span class="badge badge-success">✓ เข้าร่วมจบงานแล้ว</span>';
-                } else if (myRec.status === 'registered') {
-                  actionHtml = '<span class="badge badge-blue">✓ อนุมัติสมัครแล้ว (รอเช็คชื่อจบงาน)</span>';
                 } else {
-                  actionHtml = `<button type="button" class="btn btn-danger-soft btn-sm" data-cal-cancel-rec="${U.escapeHtml(myRec.id)}">รออนุมัติสมัคร (ยกเลิก)</button>`;
+                  const badgeHtml = myRec.status === 'registered'
+                    ? '<span class="badge badge-blue">✓ อนุมัติสมัครแล้ว (รอเช็คชื่อจบงาน)</span>'
+                    : '<span class="badge badge-warning">รออนุมัติสมัคร</span>';
+                  const cancelCheck = U.canStudentCancelRecord(myRec, act);
+                  const cancelBtnHtml = cancelCheck.allowed
+                    ? `<button type="button" class="btn btn-danger-soft btn-sm" data-cal-cancel-rec="${U.escapeHtml(myRec.id)}">ยกเลิกกิจกรรม</button>`
+                    : `<button type="button" class="btn btn-secondary btn-sm" disabled title="${U.escapeHtml(cancelCheck.reason)}">ยกเลิกกิจกรรม (ถึงวันงานแล้ว)</button>`;
+                  actionHtml = `${badgeHtml} ${cancelBtnHtml}`;
                 }
               } else if (act.status !== 'open') {
                 const closedText = act.status === 'completed'

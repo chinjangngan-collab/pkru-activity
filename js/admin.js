@@ -12,6 +12,7 @@
 
   let currentAdmin = null;
   let activeSection = 'overview';
+  let activeStuPanel = 'edit';
   let activeParticipantsActivityId = null;
   let activeExportActivityId = null;
   let activeStudentHoursId = null;
@@ -631,6 +632,63 @@
       .join('');
   }
 
+  function getFilteredEditStudents() {
+    const allStudents = (store.db && store.db.students) || [];
+    const activeAll = allStudents.filter((s) => !s.isBanned);
+    const keyword = els.stuSearch ? els.stuSearch.value.trim().toLowerCase() : '';
+    const faculty = els.stuFacultyFilter ? els.stuFacultyFilter.value : 'all';
+    return activeAll.filter((s) => {
+      if (faculty !== 'all' && s.faculty !== faculty) return false;
+      if (keyword) {
+        const hay = `${s.fullName} ${s.studentId} ${s.email} ${s.phone || ''} ${s.faculty} ${s.major}`.toLowerCase();
+        if (!hay.includes(keyword)) return false;
+      }
+      return true;
+    });
+  }
+
+  function getFilteredBlacklistStudents() {
+    const allStudents = (store.db && store.db.students) || [];
+    const bannedAll = allStudents.filter((s) => s.isBanned);
+    const blackKeyword = els.blacklistSearch ? els.blacklistSearch.value.trim().toLowerCase() : '';
+    return bannedAll.filter((s) => {
+      if (blackKeyword) {
+        const hay = `${s.fullName} ${s.studentId} ${s.email} ${s.phone || ''} ${s.faculty} ${s.major} ${s.banReason || ''}`.toLowerCase();
+        if (!hay.includes(blackKeyword)) return false;
+      }
+      return true;
+    });
+  }
+
+  function getFilteredProfileRequests() {
+    const allReqs = ((store.db && store.db.profileRequests) || []).slice().sort((a, b) => {
+      if (a.status === 'pending' && b.status !== 'pending') return -1;
+      if (a.status !== 'pending' && b.status === 'pending') return 1;
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+    const statusFilter = (els.admReqStatusFilter && els.admReqStatusFilter.value) || 'all';
+    return allReqs.filter((pq) => statusFilter === 'all' || pq.status === statusFilter);
+  }
+
+  function updateStudentExportButtonLabels() {
+    if (!store.db) return;
+    let panelLabel = 'หน้าแก้ไข';
+    let cnt = 0;
+    if (activeStuPanel === 'blacklist') {
+      panelLabel = 'Blacklist';
+      cnt = getFilteredBlacklistStudents().length;
+    } else if (activeStuPanel === 'requests') {
+      panelLabel = 'คำขอแก้ข้อมูล';
+      cnt = getFilteredProfileRequests().length;
+    } else {
+      cnt = getFilteredEditStudents().length;
+    }
+    const suffix = `• ${panelLabel} (${cnt})`;
+    if (els.btnExportStudentsXlsx) els.btnExportStudentsXlsx.textContent = `บันทึก Excel (.xlsx) ${suffix}`;
+    if (els.btnExportStudentsPdf) els.btnExportStudentsPdf.textContent = `บันทึก PDF ${suffix}`;
+    if (els.btnExportCsv) els.btnExportCsv.textContent = `ส่งออกรายงาน CSV ${suffix}`;
+  }
+
   function renderStudentsTable() {
     const allStudents = store.db.students || [];
     const activeAll = allStudents.filter((s) => !s.isBanned);
@@ -640,16 +698,7 @@
     els.stuBlacklistCount.textContent = String(bannedAll.length);
 
     // ช่องที่ 1: แก้ไขชั่วโมงนักศึกษา (บัญชีปกติ)
-    const keyword = els.stuSearch.value.trim().toLowerCase();
-    const faculty = els.stuFacultyFilter.value;
-    const activeFiltered = activeAll.filter((s) => {
-      if (faculty !== 'all' && s.faculty !== faculty) return false;
-      if (keyword) {
-        const hay = `${s.fullName} ${s.studentId} ${s.email} ${s.phone || ''} ${s.faculty} ${s.major}`.toLowerCase();
-        if (!hay.includes(keyword)) return false;
-      }
-      return true;
-    });
+    const activeFiltered = getFilteredEditStudents();
 
     if (!activeFiltered.length) {
       els.studentsTbody.innerHTML = `
@@ -696,14 +745,7 @@
     }
 
     // ช่องที่ 2: Blacklist (รายชื่อนักศึกษาที่ถูกแบน)
-    const blackKeyword = els.blacklistSearch.value.trim().toLowerCase();
-    const bannedFiltered = bannedAll.filter((s) => {
-      if (blackKeyword) {
-        const hay = `${s.fullName} ${s.studentId} ${s.email} ${s.phone || ''} ${s.faculty} ${s.major} ${s.banReason || ''}`.toLowerCase();
-        if (!hay.includes(blackKeyword)) return false;
-      }
-      return true;
-    });
+    const bannedFiltered = getFilteredBlacklistStudents();
 
     if (!bannedFiltered.length) {
       els.blacklistTbody.innerHTML = `
@@ -753,22 +795,19 @@
     }
 
     renderProfileRequestsTable();
+    updateStudentExportButtonLabels();
   }
 
   function renderProfileRequestsTable() {
     if (!els.admRequestsTbody) return;
-    const allReqs = (store.db.profileRequests || []).slice().sort((a, b) => {
-      if (a.status === 'pending' && b.status !== 'pending') return -1;
-      if (a.status !== 'pending' && b.status === 'pending') return 1;
-      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
-    });
+    const allReqs = (store.db && store.db.profileRequests) || [];
     const pendingCnt = allReqs.filter((pq) => pq.status === 'pending').length;
     if (els.stuRequestsCount) {
       els.stuRequestsCount.textContent = String(pendingCnt);
     }
 
-    const statusFilter = (els.admReqStatusFilter && els.admReqStatusFilter.value) || 'all';
-    const filtered = allReqs.filter((pq) => statusFilter === 'all' || pq.status === statusFilter);
+    const filtered = getFilteredProfileRequests();
+    updateStudentExportButtonLabels();
 
     if (!filtered.length) {
       els.admRequestsTbody.innerHTML = `
@@ -1736,15 +1775,30 @@
   <meta charset="UTF-8">
   <title>${esc(docFilename || title)}</title>
   <style>
-    @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 11mm 10mm; }
+    @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 0; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     body {
       margin: 0;
-      padding: 16px;
+      padding: 0;
       font-family: "Sarabun", "Tahoma", "Noto Sans Thai", sans-serif;
       color: #0f172a;
       font-size: 11.5px;
       line-height: 1.4;
+    }
+    .pdf-page-shell {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    .pdf-page-spacer td {
+      height: 11mm;
+      border: 0;
+      padding: 0;
+      background: transparent;
+    }
+    .pdf-sheet-cell {
+      padding: 0 10mm;
+      border: 0;
+      vertical-align: top;
     }
     .doc-head {
       border-bottom: 2px solid #1e40af;
@@ -1770,10 +1824,10 @@
       margin-bottom: 10px;
       font-size: 11px;
     }
-    table { width: 100%; border-collapse: collapse; }
-    thead { display: table-header-group; }
-    tr { break-inside: avoid; page-break-inside: avoid; }
-    th, td {
+    .data-grid { width: 100%; border-collapse: collapse; }
+    .data-grid thead { display: table-header-group; }
+    .data-grid tr { break-inside: avoid; page-break-inside: avoid; }
+    .data-grid th, .data-grid td {
       border: 1px solid #94a3b8;
       padding: 5px 7px;
       vertical-align: middle;
@@ -1781,13 +1835,13 @@
       word-break: normal;
       overflow-wrap: break-word;
     }
-    th {
+    .data-grid th {
       background: #1e40af;
       color: #ffffff;
       font-weight: 700;
       font-size: 11px;
     }
-    tbody tr:nth-child(even) { background: #f8fafc; }
+    .data-grid tbody tr:nth-child(even) { background: #f8fafc; }
     .doc-foot {
       margin-top: 10px;
       font-size: 10.5px;
@@ -1795,29 +1849,40 @@
       display: flex;
       justify-content: space-between;
     }
-    @media print {
-      body { padding: 0; }
+    @media screen {
+      .pdf-page-spacer td { height: 14px; }
+      .pdf-sheet-cell { padding: 0 16px; }
     }
   </style>
 </head>
 <body>
-  <div class="doc-head">
-    <div>
-      <div class="doc-org">${esc(CFG.APP_NAME || 'ระบบกิจกรรม กยศ. และทุนการศึกษา')} • ${esc(CFG.ORG_NAME || 'งานบริการและสวัสดิการนักศึกษา')} • ${esc(CFG.UNIVERSITY_NAME || 'มหาวิทยาลัยราชภัฏภูเก็ต')}</div>
-      <h1 class="doc-title">${esc(title)}</h1>
-      ${subtitle ? `<div class="doc-sub">${esc(subtitle)}</div>` : ''}
-    </div>
-    <div class="doc-date">พิมพ์เมื่อ: ${esc(nowLabel)}</div>
-  </div>
-  ${metaHtml ? `<div class="meta-box">${metaHtml}</div>` : ''}
-  <table>
-    <thead><tr>${thHtml}</tr></thead>
-    <tbody>${bodyHtml}</tbody>
+  <table class="pdf-page-shell">
+    <thead class="pdf-page-spacer"><tr><td>&nbsp;</td></tr></thead>
+    <tbody>
+      <tr>
+        <td class="pdf-sheet-cell">
+          <div class="doc-head">
+            <div>
+              <div class="doc-org">${esc(CFG.APP_NAME || 'ระบบกิจกรรม กยศ. และทุนการศึกษา')} • ${esc(CFG.ORG_NAME || 'งานบริการและสวัสดิการนักศึกษา')} • ${esc(CFG.UNIVERSITY_NAME || 'มหาวิทยาลัยราชภัฏภูเก็ต')}</div>
+              <h1 class="doc-title">${esc(title)}</h1>
+              ${subtitle ? `<div class="doc-sub">${esc(subtitle)}</div>` : ''}
+            </div>
+            <div class="doc-date">พิมพ์เมื่อ: ${esc(nowLabel)}</div>
+          </div>
+          ${metaHtml ? `<div class="meta-box">${metaHtml}</div>` : ''}
+          <table id="pkru-pdf-data-table" class="data-grid">
+            <thead><tr>${thHtml}</tr></thead>
+            <tbody>${bodyHtml}</tbody>
+          </table>
+          <div class="doc-foot">
+            <span>จำนวนรายการทั้งหมด ${rows.length} รายการ</span>
+            <span>${esc(CFG.UNIVERSITY_NAME || 'มหาวิทยาลัยราชภัฏภูเก็ต')}</span>
+          </div>
+        </td>
+      </tr>
+    </tbody>
+    <tfoot class="pdf-page-spacer"><tr><td>&nbsp;</td></tr></tfoot>
   </table>
-  <div class="doc-foot">
-    <span>จำนวนรายการทั้งหมด ${rows.length} รายการ</span>
-    <span>${esc(CFG.UNIVERSITY_NAME || 'มหาวิทยาลัยราชภัฏภูเก็ต')}</span>
-  </div>
 </body>
 </html>`;
   }
@@ -2027,29 +2092,158 @@
     els.exportParticipantsModal.classList.add('hidden');
   }
 
-  function buildStudentReportDataset(numericIndex, pdfCompact) {
-    const sortedStudents = (store.db.students || [])
-      .slice()
-      .sort((a, b) => compareParticipantExportOrder(a, b, ['year', 'faculty', 'major', 'studentId']));
-    return buildRosterExportData(sortedStudents, {
-      format: pdfCompact ? 'pdf' : 'xlsx',
-      includeSignature: Boolean(pdfCompact),
-      numericIndex: Boolean(numericIndex)
+  function buildBlacklistExportData(studentsList, { format, numericIndex }) {
+    const isPdf = format === 'pdf';
+    const headers = ['ลำดับ', 'รหัสนักศึกษา', 'ชื่อ-สกุล', 'คณะ / วิทยาลัย', 'สาขาวิชา', 'ชั้นปี', 'เบอร์โทรศัพท์'];
+    if (!isPdf) {
+      headers.push('อีเมล', 'เริ่มแบนเมื่อ');
+    }
+    headers.push('ระยะเวลา / วันหมดอายุแบน', 'เหตุผลที่ติด Blacklist');
+
+    const rows = studentsList.map((s, idx) => {
+      const indexCell = numericIndex ? { type: 'number', value: idx + 1 } : String(idx + 1);
+      const row = [
+        indexCell,
+        String(s.studentId || '-'),
+        String(s.fullName || '-'),
+        String(s.faculty || '-'),
+        String(s.major || '-'),
+        String(s.year || '-'),
+        String(s.phone || '-')
+      ];
+      if (!isPdf) {
+        row.push(
+          String(s.email || '-'),
+          s.bannedAt ? U.formatDateTimeThai(s.bannedAt) : '-'
+        );
+      }
+      row.push(
+        U.formatBanDurationText(s),
+        String(s.banReason || '-')
+      );
+      return row;
     });
+
+    return { headers, rows };
   }
 
-  function exportStudentsReport(format) {
+  function buildProfileRequestsExportData(reqList, numericIndex) {
+    const headers = ['ลำดับ', 'ชื่อ-สกุล', 'รหัสเดิม', 'รหัสที่ขอเปลี่ยน', 'อีเมลเดิม', 'อีเมลที่ขอเปลี่ยน', 'เหตุผลที่ขอแก้ไข', 'สถานะ', 'วันที่ส่งคำขอ'];
+    const rows = reqList.map((pq, idx) => {
+      const stu = getStudentById(pq.studentId);
+      const statusText = pq.status === 'approved'
+        ? 'อนุมัติแล้ว'
+        : (pq.status === 'rejected' ? 'ไม่อนุมัติ' : 'รออนุมัติ');
+      return [
+        numericIndex ? { type: 'number', value: idx + 1 } : String(idx + 1),
+        String(stu ? stu.fullName : '-'),
+        String(pq.currentStudentId || (stu ? stu.studentId : '-')),
+        String(pq.requestedStudentId || '-'),
+        String(pq.currentEmail || (stu ? stu.email : '-')),
+        String(pq.requestedEmail || '-'),
+        String(pq.reason || '-'),
+        statusText,
+        pq.createdAt ? U.formatDateTimeThai(pq.createdAt) : '-'
+      ];
+    });
+    return { headers, rows };
+  }
+
+  function exportStudentsReport(format, forcedPanel) {
+    const panel = forcedPanel || activeStuPanel || 'edit';
+    const curSemester = (store.db.settings && store.db.settings.currentSemester) || '';
+
+    if (panel === 'blacklist') {
+      const sortedBlacklist = getFilteredBlacklistStudents()
+        .slice()
+        .sort((a, b) => compareParticipantExportOrder(a, b, ['year', 'faculty', 'major', 'studentId']));
+      if (!sortedBlacklist.length) {
+        U.showToast('ไม่พบรายชื่อนักศึกษาใน Blacklist ตามเงื่อนไขที่เลือก', 'error');
+        return;
+      }
+      const fileBase = `blacklist-students-${U.todayIso()}`;
+      const { headers, rows } = buildBlacklistExportData(sortedBlacklist, {
+        format,
+        numericIndex: format === 'xlsx'
+      });
+      if (format === 'xlsx') {
+        downloadXlsx('รายชื่อ Blacklist', headers, rows, `${fileBase}.xlsx`, `บันทึกรายชื่อ Blacklist ${sortedBlacklist.length} คน เป็น Excel (.xlsx) เรียบร้อยแล้ว`);
+        return;
+      }
+      if (format === 'pdf') {
+        openPrintPdfReport({
+          title: 'รายชื่อนักศึกษาที่ติด Blacklist',
+          subtitle: [curSemester, `จำนวน ${sortedBlacklist.length} คน`].filter(Boolean).join(' • '),
+          docFilename: fileBase,
+          landscape: true,
+          colStyles: {
+            0: 'width: 38px; text-align: center; white-space: nowrap;',
+            1: 'width: 90px; white-space: nowrap;',
+            2: 'min-width: 155px; width: 175px;',
+            5: 'width: 42px; text-align: center; white-space: nowrap;',
+            6: 'width: 90px; white-space: nowrap;'
+          },
+          headers,
+          rows
+        });
+        return;
+      }
+      downloadCsv([headers, ...rows], `${fileBase}.csv`, `ส่งออกรายชื่อ Blacklist ${sortedBlacklist.length} คน เป็น CSV เรียบร้อยแล้ว`);
+      return;
+    }
+
+    if (panel === 'requests') {
+      const reqList = getFilteredProfileRequests();
+      if (!reqList.length) {
+        U.showToast('ไม่พบรายการคำขอแก้ไขข้อมูลสำหรับส่งออก', 'error');
+        return;
+      }
+      const fileBase = `profile-requests-${U.todayIso()}`;
+      const { headers, rows } = buildProfileRequestsExportData(reqList, format === 'xlsx');
+      if (format === 'xlsx') {
+        downloadXlsx('คำขอแก้ข้อมูล', headers, rows, `${fileBase}.xlsx`, `บันทึกคำขอแก้ข้อมูล ${reqList.length} รายการ เป็น Excel (.xlsx) เรียบร้อยแล้ว`);
+        return;
+      }
+      if (format === 'pdf') {
+        openPrintPdfReport({
+          title: 'รายการคำขออนุญาตแก้ไขข้อมูลนักศึกษา',
+          subtitle: [curSemester, `จำนวน ${reqList.length} รายการ`].filter(Boolean).join(' • '),
+          docFilename: fileBase,
+          landscape: true,
+          colStyles: {
+            0: 'width: 38px; text-align: center; white-space: nowrap;'
+          },
+          headers,
+          rows
+        });
+        return;
+      }
+      downloadCsv([headers, ...rows], `${fileBase}.csv`, `ส่งออกคำขอแก้ข้อมูล ${reqList.length} รายการ เป็น CSV เรียบร้อยแล้ว`);
+      return;
+    }
+
+    // แท็บเริ่มต้น ('edit'): ส่งออกเฉพาะนักศึกษาสถานะปกติในหน้าแก้ไขตามตัวกรองปัจจุบัน
+    const sortedActive = getFilteredEditStudents()
+      .slice()
+      .sort((a, b) => compareParticipantExportOrder(a, b, ['year', 'faculty', 'major', 'studentId']));
+    if (!sortedActive.length) {
+      U.showToast('ไม่พบรายชื่อนักศึกษาในหน้าแก้ไขตามเงื่อนไขที่เลือก', 'error');
+      return;
+    }
     const fileBase = `activity-hours-report-${U.todayIso()}`;
+    const { headers, rows } = buildRosterExportData(sortedActive, {
+      format: format === 'pdf' ? 'pdf' : 'xlsx',
+      includeSignature: format === 'pdf',
+      numericIndex: format === 'xlsx'
+    });
     if (format === 'xlsx') {
-      const { headers, rows } = buildStudentReportDataset(true, false);
-      downloadXlsx('รายชื่อนักศึกษา', headers, rows, `${fileBase}.xlsx`, 'บันทึกไฟล์รายชื่อนักศึกษา Excel (.xlsx) เรียบร้อยแล้ว');
+      downloadXlsx('รายชื่อนักศึกษา', headers, rows, `${fileBase}.xlsx`, `บันทึกไฟล์รายชื่อนักศึกษา ${sortedActive.length} คน เป็น Excel (.xlsx) เรียบร้อยแล้ว`);
       return;
     }
     if (format === 'pdf') {
-      const { headers, rows } = buildStudentReportDataset(false, true);
       openPrintPdfReport({
         title: 'รายชื่อนักศึกษา (เรียงตามชั้นปี คณะ และสาขา)',
-        subtitle: (store.db.settings && store.db.settings.currentSemester) || '',
+        subtitle: [curSemester, `เฉพาะสถานะปกติ ${sortedActive.length} คน`].filter(Boolean).join(' • '),
         docFilename: fileBase,
         landscape: true,
         colStyles: {
@@ -2061,8 +2255,7 @@
       });
       return;
     }
-    const { headers, rows } = buildStudentReportDataset(false, false);
-    downloadCsv([headers, ...rows], `${fileBase}.csv`, 'ส่งออกรายงาน CSV เรียบร้อยแล้ว');
+    downloadCsv([headers, ...rows], `${fileBase}.csv`, `ส่งออกรายงาน CSV (${sortedActive.length} คน) เรียบร้อยแล้ว`);
   }
 
   function buildHistoryReportDataset(numericHours) {
@@ -2152,6 +2345,7 @@
     els.stuPanelButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
         const panel = btn.dataset.stuPanel;
+        activeStuPanel = panel || 'edit';
         els.stuPanelButtons.forEach((b) => {
           b.classList.toggle('active', b.dataset.stuPanel === panel);
         });
@@ -2160,6 +2354,7 @@
         if (els.stuPanelRequests) {
           els.stuPanelRequests.classList.toggle('hidden', panel !== 'requests');
         }
+        updateStudentExportButtonLabels();
       });
     });
     if (els.admReqStatusFilter) {

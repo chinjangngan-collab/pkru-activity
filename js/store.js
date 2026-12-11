@@ -424,6 +424,31 @@
     return `${y}-${m}-${day}`;
   }
 
+  function canStudentCancelRecord(record, activitiesOrAct, todayStr) {
+    if (!record) return { allowed: false, reason: 'ไม่พบรายการลงทะเบียน' };
+    if (record.status === 'approved') {
+      return { allowed: false, reason: 'ไม่สามารถยกเลิกกิจกรรมที่ทำกิจกรรมสำเร็จแล้วได้' };
+    }
+    if (record.status !== 'pending' && record.status !== 'registered') {
+      return { allowed: false, reason: 'ไม่สามารถยกเลิกรายการนี้ได้' };
+    }
+    let act = null;
+    if (Array.isArray(activitiesOrAct)) {
+      act = record.activityId ? activitiesOrAct.find((a) => a && a.id === record.activityId) : null;
+    } else if (activitiesOrAct && typeof activitiesOrAct === 'object') {
+      act = activitiesOrAct;
+    }
+    const actDate = String((act && act.date) || record.date || '').slice(0, 10);
+    const today = todayStr || todayIso();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(actDate) && today >= actDate) {
+      return {
+        allowed: false,
+        reason: 'ถึงวันจัดกิจกรรมแล้ว ไม่สามารถยกเลิกได้ (ยกเลิกได้เฉพาะก่อนถึงวันกิจกรรม)'
+      };
+    }
+    return { allowed: true, reason: '' };
+  }
+
   function extractStartMinutes(timeStr) {
     const m = String(timeStr || '').match(/(\d{1,2})\s*[:.]\s*(\d{2})/);
     if (!m) return 9999;
@@ -3144,16 +3169,15 @@
             (r) => r.id === recordId && r.studentId === studentInternalId
           );
           if (!target) throw new Error('ไม่พบรายการลงทะเบียน');
-          if (target.status !== 'pending') {
-            throw new Error('ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว');
+          const cancelCheck = canStudentCancelRecord(target, db.activities);
+          if (!cancelCheck.allowed) {
+            throw new Error(cancelCheck.reason);
           }
           await this._supaReq(`records?id=eq.${encodeURIComponent(recordId)}&student_id=eq.${encodeURIComponent(studentInternalId)}`, {
             method: 'DELETE'
           });
           db.records = db.records.filter((r) => r.id !== recordId);
-          if (target.activityId) {
-            await this._supaSyncDerived(db, [target.activityId], []);
-          }
+          await this._supaSyncDerived(db, target.activityId ? [target.activityId] : [], [studentInternalId]);
           await this._supaFetchDb();
           return true;
         }
@@ -3175,11 +3199,13 @@
           (r) => r.id === recordId && r.studentId === studentInternalId
         );
         if (idx === -1) throw new Error('ไม่พบรายการลงทะเบียน');
-        if (db.records[idx].status !== 'pending') {
-          throw new Error('ไม่สามารถยกเลิกรายการที่ได้รับการอนุมัติชั่วโมงแล้ว');
+        const cancelCheck = canStudentCancelRecord(db.records[idx], db.activities);
+        if (!cancelCheck.allowed) {
+          throw new Error(cancelCheck.reason);
         }
         db.records.splice(idx, 1);
         syncActivityCapacityStatuses(db);
+        syncStudentCollectedHours(db);
         this._writeLocal(db);
         return true;
       });
@@ -4370,6 +4396,7 @@
     compareActivitiesUpcoming,
     sortActivitiesUpcoming,
     todayIso,
+    canStudentCancelRecord,
     formatDateThai,
     formatDateTimeThai,
     formatDurationMinutesThai,
