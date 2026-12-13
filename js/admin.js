@@ -83,6 +83,7 @@
     participantsModal: document.getElementById('participants-modal'),
     participantsTitle: document.getElementById('participants-modal-title'),
     participantsSummary: document.getElementById('participants-summary'),
+    participantsSearch: document.getElementById('participants-search'),
     participantsStatusFilter: document.getElementById('participants-status-filter'),
     participantsSelectAll: document.getElementById('participants-select-all'),
     participantsTbody: document.getElementById('participants-tbody'),
@@ -1142,6 +1143,13 @@
 
   function renderParticipantsModal(activityId, options) {
     const preserveChecked = Boolean(options && options.preserveChecked);
+    const shouldResetSearch = !preserveChecked && (
+      els.participantsModal.classList.contains('hidden') ||
+      activityId !== activeParticipantsActivityId
+    );
+    if (shouldResetSearch && els.participantsSearch) {
+      els.participantsSearch.value = '';
+    }
     const previouslyCheckedIds = preserveChecked
       ? new Set([...els.participantsTbody.querySelectorAll('.participant-check:checked')].map((cb) => cb.value))
       : null;
@@ -1159,7 +1167,31 @@
     const completedCount = allList.filter((r) => r.status === 'approved').length;
 
     const filterVal = els.participantsStatusFilter.value || 'all';
-    const list = allList.filter((r) => filterVal === 'all' || r.status === filterVal);
+    const searchQuery = String((els.participantsSearch && els.participantsSearch.value) || '').trim().toLowerCase();
+    const list = allList.filter((r) => {
+      if (filterVal !== 'all' && r.status !== filterVal) return false;
+      if (!searchQuery) return true;
+      const stu = getStudentById(r.studentId);
+      const haystack = [
+        r.applicantName,
+        r.applicantStudentId,
+        r.applicantPhone,
+        r.applicantEmail,
+        r.applicantFaculty,
+        r.applicantMajor,
+        r.applicantNote,
+        stu ? stu.fullName : '',
+        stu ? stu.studentId : '',
+        stu ? stu.phone : '',
+        stu ? stu.email : '',
+        stu ? stu.faculty : '',
+        stu ? stu.major : ''
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(searchQuery);
+    });
 
     els.participantsTitle.textContent = `ผู้สมัคร & เช็คชื่อจบงาน: ${act.title}`;
     els.participantsSummary.innerHTML =
@@ -1177,7 +1209,7 @@
     if (!list.length) {
       els.participantsTbody.innerHTML = `
         <tr><td colspan="6" style="text-align: center; padding: 28px; color: var(--text-muted);">
-          ไม่มีรายชื่อนักศึกษาในสถานะที่เลือก
+          ${searchQuery ? 'ไม่พบรายชื่อผู้สมัครที่ตรงกับคำค้นหาหรือสถานะที่เลือก' : 'ไม่มีรายชื่อนักศึกษาในสถานะที่เลือก'}
         </td></tr>
       `;
     } else {
@@ -2543,6 +2575,12 @@
 
     function getSelectedParticipantIds() {
       return [...els.participantsTbody.querySelectorAll('.participant-check:checked')].map((cb) => cb.value);
+    }
+
+    if (els.participantsSearch) {
+      els.participantsSearch.addEventListener('input', () => {
+        if (activeParticipantsActivityId) renderParticipantsModal(activeParticipantsActivityId);
+      });
     }
 
     els.participantsStatusFilter.addEventListener('change', () => {
