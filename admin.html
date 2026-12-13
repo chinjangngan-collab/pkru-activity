@@ -7,7 +7,7 @@
   <meta http-equiv="Pragma" content="no-cache">
   <meta http-equiv="Expires" content="0">
   <title>ระบบแอดมิน - ระบบกิจกรรม กยศ. และทุนการศึกษา | มหาวิทยาลัยราชภัฏภูเก็ต</title>
-  <link rel="stylesheet" href="css/style.css?v=20261210q">
+  <link rel="stylesheet" href="css/style.css?v=20261212a">
 </head>
 <body>
   <!-- หน้าเข้าสู่ระบบแอดมิน (แยกออกจากหน้านักศึกษาโดยสมบูรณ์) -->
@@ -601,9 +601,10 @@
         <button type="button" class="modal-close" data-close-modal="participants-modal">&times;</button>
       </div>
       <div class="modal-body">
-        <div class="toolbar" style="margin-bottom: 10px;">
-          <div id="participants-summary" style="font-size: 0.9rem; color: var(--text-secondary);"></div>
-          <select id="participants-status-filter" class="form-control" style="max-width: 220px;">
+        <div id="participants-summary" style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 10px;"></div>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px;">
+          <input type="text" id="participants-search" class="form-control" style="flex: 1 1 260px; min-width: 0;" placeholder="ค้นหาชื่อ รหัสนักศึกษา เบอร์โทร คณะ สาขา หรืออีเมล...">
+          <select id="participants-status-filter" class="form-control" style="flex: 0 1 230px; min-width: 190px;">
             <option value="all">แสดงทุกสถานะ</option>
             <option value="pending">1. รออนุมัติสมัคร</option>
             <option value="registered">2. รอเช็คชื่อหลังจบงาน</option>
@@ -913,9 +914,9 @@
 
   <iframe id="pkru-pdf-print-iframe" aria-hidden="true" tabindex="-1" style="position: fixed; right: 0; bottom: 0; width: 0; height: 0; border: 0;"></iframe>
 
-  <script src="js/config.js?v=20261210q"></script>
-  <script src="js/store.js?v=20261210q"></script>
-  <script src="js/calendar.js?v=20261210q"></script>
-  <script src="js/admin.js?v=20261210q"></script>
+  <script src="js/config.js?v=20261210r"></script>
+  <script src="js/store.js?v=20261210r"></script>
+  <script src="js/calendar.js?v=20261210r"></script>
+  <script src="js/admin.js?v=20261213a"></script>
 </body>
 </html>
