@@ -14,6 +14,7 @@ window.APP_CONFIG = {
   SUPABASE_URL: 'https://jstnfllfwykbjowcwpam.supabase.co',
   SUPABASE_ANON_KEY: 'sb_publishable_Zuuu9TRF3mTo4Ipt17m-4w_Jc7W6Qmf',
   SUPABASE_OVERRIDE_KEY: 'pkru_supabase_config_v1',
+  OTP_EDGE_FUNCTION_NAME: 'send-reset-otp',
 
   // โดเมนอีเมลมหาวิทยาลัยที่อนุญาตให้ลงทะเบียน
   // ค่าเริ่มต้นบังคับใช้อีเมลของมหาวิทยาลัยราชภัฏภูเก็ต (@pkru.ac.th) เท่านั้น

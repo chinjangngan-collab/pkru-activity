@@ -1647,7 +1647,8 @@
     }
 
     async _supaRpc(fnName, params) {
-      if (!this._rpcSupported) {
+      if (!this._missingRpcs) this._missingRpcs = new Set();
+      if (!this._rpcSupported || this._missingRpcs.has(fnName)) {
         const skipped = new Error('RPC fallback active');
         skipped.rpcMissing = true;
         throw skipped;
@@ -1660,7 +1661,7 @@
         });
       } catch (err) {
         if (err && err.rpcMissing) {
-          this._rpcSupported = false;
+          this._missingRpcs.add(fnName);
         }
         throw err;
       }
@@ -2544,6 +2545,250 @@
         );
         if (!target) {
           throw new Error('ไม่พบข้อมูลนักศึกษาที่อีเมล รหัสนักศึกษา และเบอร์โทรศัพท์ตรงกัน');
+        }
+        target.passwordHash = newPasswordHash;
+        this._writeLocal(db);
+        return { ok: true };
+      });
+    }
+
+    _getLocalOtpMap() {
+      if (!this._localOtpResetMap) {
+        this._localOtpResetMap = new Map();
+      }
+      return this._localOtpResetMap;
+    }
+
+    async requestPasswordResetOtp(phoneInput) {
+      if (this._initPromise) await this._initPromise;
+      const phone = normalizePhoneNumber(phoneInput);
+      if (!/^0\d{9}$/.test(phone)) {
+        throw new Error('กรุณากรอกเบอร์โทรศัพท์ 10 หลักให้ถูกต้อง (เช่น 0812345678)');
+      }
+
+      const genericMsg = 'หากเบอร์โทรศัพท์นี้ลงทะเบียนในระบบไว้ ระบบได้ส่งรหัส OTP 6 หลักทาง SMS แล้ว (มีอายุ 5 นาที)';
+
+      if (this.useSupabase) {
+        const supaCfg = this.supabaseConfig && this.supabaseConfig.url ? this.supabaseConfig : getConfiguredSupabase();
+        const baseSupaUrl = String((supaCfg && supaCfg.url) || '').replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
+        const anonKey = String((supaCfg && supaCfg.anonKey) || '');
+        const fnName = (window.APP_CONFIG && window.APP_CONFIG.OTP_EDGE_FUNCTION_NAME) || 'send-reset-otp';
+        const fnUrl = `${baseSupaUrl}/functions/v1/${encodeURIComponent(fnName)}`;
+        let resp;
+        try {
+          resp = await fetch(fnUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: anonKey,
+              Authorization: `Bearer ${anonKey}`
+            },
+            body: JSON.stringify({ phone })
+          });
+        } catch (_netErr) {
+          throw new Error('ไม่สามารถเชื่อมต่อระบบส่ง OTP (Supabase Edge Function) ได้ กรุณาตรวจสอบอินเทอร์เน็ต');
+        }
+
+        const data = await resp.json().catch(() => ({}));
+        if (resp.status === 404) {
+          throw new Error('ยังไม่ได้ติดตั้ง Edge Function (send-reset-otp) บน Supabase กรุณา Deploy Edge Function ก่อนใช้งาน');
+        }
+        if (!resp.ok || (data && data.ok === false)) {
+          const err = new Error((data && data.error) || `ไม่สามารถส่งรหัส OTP ได้ (${resp.status})`);
+          if (data && data.cooldown_seconds) err.cooldownSeconds = Number(data.cooldown_seconds);
+          throw err;
+        }
+        return {
+          ok: true,
+          message: (data && data.message) || genericMsg,
+          cooldownSeconds: Number((data && data.cooldown_seconds) || 60),
+          expiresInSeconds: Number((data && data.expires_in_seconds) || 300),
+          demoOtp: ''
+        };
+      }
+
+      if (this._clientRole === 'student' && this.isCloudOffline()) {
+        throw new Error('ไม่สามารถเชื่อมต่อฐานข้อมูลกลาง (Supabase) ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วกดลองเชื่อมต่อใหม่');
+      }
+
+      const now = Date.now();
+      const otpMap = this._getLocalOtpMap();
+      const existing = otpMap.get(phone);
+
+      const windowStart = now - 15 * 60 * 1000;
+      const history = existing && Array.isArray(existing.requestTimes)
+        ? existing.requestTimes.filter((ts) => ts > windowStart)
+        : [];
+
+      if (history.length > 0) {
+        const lastTs = history[history.length - 1];
+        const elapsedSec = Math.floor((now - lastTs) / 1000);
+        if (elapsedSec < 60) {
+          const waitSec = 60 - elapsedSec;
+          const err = new Error(`กรุณารอ ${waitSec} วินาทีก่อนขอรหัส OTP ใหม่อีกครั้ง`);
+          err.cooldownSeconds = waitSec;
+          throw err;
+        }
+      }
+
+      if (history.length >= 3) {
+        throw new Error('คุณขอรหัส OTP เกินจำนวนครั้งที่กำหนด กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
+      }
+
+      let matchedStudentId = null;
+      if (this.useSupabase) {
+        const allStus = await this._supaFetchAll('students?select=id,phone');
+        const hit = (allStus || []).find((s) => normalizePhoneNumber(s.phone) === phone);
+        if (hit) matchedStudentId = hit.id;
+      } else {
+        const db = this._readLocal();
+        const hit = (db.students || []).find((s) => normalizePhoneNumber(s.phone) === phone);
+        if (hit) matchedStudentId = hit.id;
+      }
+
+      const otpCode = String(Math.floor(100000 + Math.random() * 900000));
+      const otpHash = sha256(otpCode);
+      history.push(now);
+
+      otpMap.set(phone, {
+        studentId: matchedStudentId,
+        otpHash,
+        resetTokenHash: null,
+        attempts: 0,
+        expiresAt: now + 5 * 60 * 1000,
+        verifiedAt: null,
+        usedAt: null,
+        requestTimes: history
+      });
+
+      return {
+        ok: true,
+        message: genericMsg,
+        cooldownSeconds: 60,
+        expiresInSeconds: 300,
+        demoOtp: matchedStudentId ? otpCode : ''
+      };
+    }
+
+    async verifyPasswordResetOtp(phoneInput, otpInput) {
+      if (this._initPromise) await this._initPromise;
+      const phone = normalizePhoneNumber(phoneInput);
+      const otp = String(otpInput || '').replace(/\D+/g, '');
+      if (!/^0\d{9}$/.test(phone) || !/^\d{6}$/.test(otp)) {
+        throw new Error('กรุณากรอกรหัส OTP 6 หลักให้ถูกต้อง');
+      }
+
+      if (this.useSupabase) {
+        try {
+          const rpcRes = await this._supaRpc('pkru_verify_password_otp', {
+            p_phone: phone,
+            p_otp: otp
+          });
+          if (rpcRes && rpcRes.ok === false) {
+            throw new Error(rpcRes.error || 'รหัส OTP ไม่ถูกต้องหรือหมดอายุแล้ว');
+          }
+          if (rpcRes && rpcRes.ok === true && rpcRes.reset_token) {
+            return { ok: true, resetToken: rpcRes.reset_token };
+          }
+        } catch (rpcErr) {
+          if (rpcErr && !rpcErr.rpcMissing && rpcErr.code !== '42883' && rpcErr.code !== 'PGRST202' && rpcErr.status !== 404) {
+            throw rpcErr;
+          }
+        }
+      }
+
+      const now = Date.now();
+      const otpMap = this._getLocalOtpMap();
+      const entry = otpMap.get(phone);
+
+      if (!entry || entry.usedAt || entry.verifiedAt || entry.expiresAt <= now || entry.attempts >= 5) {
+        throw new Error('รหัส OTP ไม่ถูกต้องหรือหมดอายุแล้ว');
+      }
+
+      if (sha256(otp) !== entry.otpHash || !entry.studentId) {
+        entry.attempts += 1;
+        if (entry.attempts >= 5) {
+          entry.usedAt = now;
+        }
+        throw new Error('รหัส OTP ไม่ถูกต้องหรือหมดอายุแล้ว');
+      }
+
+      const resetToken = `${sha256(`${phone}:${now}:${Math.random()}`)}`.slice(0, 48);
+      entry.verifiedAt = now;
+      entry.resetTokenHash = sha256(resetToken);
+      entry.expiresAt = Math.max(entry.expiresAt, now + 5 * 60 * 1000);
+
+      return { ok: true, resetToken };
+    }
+
+    async completePasswordResetWithOtp(input) {
+      if (this._initPromise) await this._initPromise;
+      const info = input || {};
+      const phone = normalizePhoneNumber(info.phone);
+      const resetToken = String(info.resetToken || '').trim();
+      const newPassword = String(info.newPassword || '');
+
+      if (!/^0\d{9}$/.test(phone) || !resetToken) {
+        throw new Error('สิทธิ์การรีเซ็ตรหัสผ่านไม่ถูกต้องหรือหมดอายุแล้ว');
+      }
+      if (newPassword.length < 6) {
+        throw new Error('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+      }
+      const newPasswordHash = sha256(newPassword);
+
+      return await this._runMutation(async () => {
+        if (this.useSupabase) {
+          try {
+            const rpcRes = await this._supaRpc('pkru_complete_password_reset_otp', {
+              p_phone: phone,
+              p_reset_token: resetToken,
+              p_new_password_hash: newPasswordHash
+            });
+            if (rpcRes && rpcRes.ok === false) {
+              throw new Error(rpcRes.error || 'รหัส OTP ถูกใช้งานไปแล้วหรือหมดอายุ กรุณาขอรหัสใหม่อีกครั้ง');
+            }
+            if (rpcRes && rpcRes.ok === true) {
+              return { ok: true };
+            }
+          } catch (rpcErr) {
+            if (rpcErr && !rpcErr.rpcMissing && rpcErr.code !== '42883' && rpcErr.code !== 'PGRST202' && rpcErr.status !== 404) {
+              throw rpcErr;
+            }
+          }
+        }
+
+        const now = Date.now();
+        const otpMap = this._getLocalOtpMap();
+        const entry = otpMap.get(phone);
+        if (
+          !entry ||
+          !entry.studentId ||
+          !entry.verifiedAt ||
+          entry.usedAt ||
+          entry.expiresAt <= now ||
+          entry.resetTokenHash !== sha256(resetToken)
+        ) {
+          throw new Error('รหัส OTP ถูกใช้งานไปแล้วหรือหมดอายุ กรุณาขอรหัสใหม่อีกครั้ง');
+        }
+
+        entry.usedAt = now;
+
+        if (this.useSupabase) {
+          await this._supaReq(`students?id=eq.${encodeURIComponent(entry.studentId)}`, {
+            method: 'PATCH',
+            body: { password_hash: newPasswordHash }
+          });
+          if (this.db && Array.isArray(this.db.students)) {
+            const target = this.db.students.find((s) => s.id === entry.studentId);
+            if (target) target.passwordHash = newPasswordHash;
+          }
+          return { ok: true };
+        }
+
+        const db = this._readLocal();
+        const target = (db.students || []).find((s) => s.id === entry.studentId);
+        if (!target) {
+          throw new Error('ไม่พบบัญชีนักศึกษาในระบบ');
         }
         target.passwordHash = newPasswordHash;
         this._writeLocal(db);

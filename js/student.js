@@ -52,10 +52,24 @@
     closeForgotBtn: document.getElementById('close-forgot-modal'),
     cancelForgotBtn: document.getElementById('cancel-forgot-modal'),
     forgotForm: document.getElementById('forgot-password-form'),
+    forgotStepper: document.getElementById('forgot-otp-stepper'),
     forgotErrorBox: document.getElementById('forgot-error-box'),
-    forgotEmail: document.getElementById('forgot-email'),
-    forgotStudentId: document.getElementById('forgot-student-id'),
+    forgotInfoBox: document.getElementById('forgot-info-box'),
+    forgotDemoSmsBox: document.getElementById('forgot-demo-sms-box'),
+    forgotStep1: document.getElementById('forgot-step-1'),
+    forgotStep2: document.getElementById('forgot-step-2'),
+    forgotStep3: document.getElementById('forgot-step-3'),
+    forgotStep4: document.getElementById('forgot-step-4'),
     forgotPhone: document.getElementById('forgot-phone'),
+    forgotPhoneDisplay: document.getElementById('forgot-phone-display'),
+    forgotChangePhoneBtn: document.getElementById('forgot-change-phone-btn'),
+    forgotOtpTimer: document.getElementById('forgot-otp-timer'),
+    forgotOtpInput: document.getElementById('forgot-otp-input'),
+    forgotResendOtpBtn: document.getElementById('forgot-resend-otp-btn'),
+    forgotSendOtpBtn: document.getElementById('forgot-send-otp-btn'),
+    forgotVerifyOtpBtn: document.getElementById('forgot-verify-otp-btn'),
+    forgotSubmitBtn: document.getElementById('forgot-submit-btn'),
+    forgotDoneLoginBtn: document.getElementById('forgot-done-login-btn'),
     forgotNewPassword: document.getElementById('forgot-new-password'),
     forgotConfirmPassword: document.getElementById('forgot-confirm-password'),
 
@@ -1153,7 +1167,16 @@
       }
     });
 
-    // ลืมรหัสผ่าน / ตั้งรหัสผ่านใหม่
+    // ลืมรหัสผ่าน / รีเซ็ตผ่านรหัส OTP 5 ขั้นตอน
+    const forgotState = {
+      step: 1,
+      phone: '',
+      resetToken: '',
+      otpExpiresAt: 0,
+      resendAvailableAt: 0,
+      timerId: null
+    };
+
     const showForgotError = (msg) => {
       if (!els.forgotErrorBox) return;
       if (!msg) {
@@ -1164,58 +1187,237 @@
       els.forgotErrorBox.textContent = msg;
       els.forgotErrorBox.classList.remove('hidden');
     };
+
+    const showForgotInfo = (msg) => {
+      if (!els.forgotInfoBox) return;
+      if (!msg) {
+        els.forgotInfoBox.classList.add('hidden');
+        els.forgotInfoBox.textContent = '';
+        return;
+      }
+      els.forgotInfoBox.textContent = msg;
+      els.forgotInfoBox.classList.remove('hidden');
+    };
+
+    const showForgotDemoSms = (demoOtp) => {
+      if (!els.forgotDemoSmsBox) return;
+      if (!demoOtp) {
+        els.forgotDemoSmsBox.classList.add('hidden');
+        els.forgotDemoSmsBox.innerHTML = '';
+        return;
+      }
+      els.forgotDemoSmsBox.innerHTML =
+        `<strong>โหมดจำลอง SMS (สำหรับทดสอบ):</strong> รหัส OTP ของคุณคือ ` +
+        `<strong style="font-size: 1.05rem; letter-spacing: 2px;">${U.escapeHtml(demoOtp)}</strong> ` +
+        `<span>(มีอายุ 5 นาที — เมื่อใช้งานจริงให้เชื่อมต่อผู้ให้บริการ SMS)</span>`;
+      els.forgotDemoSmsBox.classList.remove('hidden');
+    };
+
+    const stopForgotTimers = () => {
+      if (forgotState.timerId) {
+        clearInterval(forgotState.timerId);
+        forgotState.timerId = null;
+      }
+    };
+
+    const updateForgotCountdown = () => {
+      const now = Date.now();
+      if (els.forgotOtpTimer && forgotState.otpExpiresAt > 0) {
+        const remSec = Math.max(0, Math.ceil((forgotState.otpExpiresAt - now) / 1000));
+        const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
+        const ss = String(remSec % 60).padStart(2, '0');
+        if (remSec > 0) {
+          els.forgotOtpTimer.textContent = `หมดอายุใน ${mm}:${ss}`;
+          els.forgotOtpTimer.className = 'badge badge-blue';
+        } else {
+          els.forgotOtpTimer.textContent = 'รหัส OTP หมดอายุแล้ว';
+          els.forgotOtpTimer.className = 'badge badge-danger';
+        }
+      }
+      if (els.forgotResendOtpBtn) {
+        const waitSec = Math.max(0, Math.ceil((forgotState.resendAvailableAt - now) / 1000));
+        if (waitSec > 0) {
+          els.forgotResendOtpBtn.disabled = true;
+          els.forgotResendOtpBtn.textContent = `ส่ง OTP อีกครั้ง (${waitSec} วิ)`;
+        } else {
+          els.forgotResendOtpBtn.disabled = false;
+          els.forgotResendOtpBtn.textContent = 'ส่ง OTP อีกครั้ง';
+        }
+      }
+    };
+
+    const startForgotCountdown = (expiresInSec, cooldownSec) => {
+      stopForgotTimers();
+      const now = Date.now();
+      forgotState.otpExpiresAt = now + (expiresInSec || 300) * 1000;
+      forgotState.resendAvailableAt = now + (cooldownSec || 60) * 1000;
+      updateForgotCountdown();
+      forgotState.timerId = setInterval(updateForgotCountdown, 500);
+    };
+
+    const setForgotStep = (step) => {
+      forgotState.step = step;
+      if (els.forgotStep1) els.forgotStep1.classList.toggle('hidden', step !== 1);
+      if (els.forgotStep2) els.forgotStep2.classList.toggle('hidden', step !== 2);
+      if (els.forgotStep3) els.forgotStep3.classList.toggle('hidden', step !== 3);
+      if (els.forgotStep4) els.forgotStep4.classList.toggle('hidden', step !== 4);
+
+      if (els.forgotSendOtpBtn) els.forgotSendOtpBtn.classList.toggle('hidden', step !== 1);
+      if (els.forgotVerifyOtpBtn) els.forgotVerifyOtpBtn.classList.toggle('hidden', step !== 2);
+      if (els.forgotSubmitBtn) els.forgotSubmitBtn.classList.toggle('hidden', step !== 3);
+      if (els.forgotDoneLoginBtn) els.forgotDoneLoginBtn.classList.toggle('hidden', step !== 4);
+      if (els.cancelForgotBtn) els.cancelForgotBtn.classList.toggle('hidden', step === 4);
+
+      if (els.forgotStepper) {
+        els.forgotStepper.querySelectorAll('.otp-step').forEach((el) => {
+          const s = Number(el.dataset.otpStep || 0);
+          el.classList.toggle('active', s === step);
+          el.classList.toggle('done', s < step || (step === 4 && s === 4));
+        });
+      }
+    };
+
     const closeForgotModal = () => {
+      stopForgotTimers();
       if (els.forgotModal) els.forgotModal.classList.add('hidden');
+    };
+
+    const handleSendForgotOtp = async (triggerBtn) => {
+      showForgotError('');
+      const phone = String((els.forgotPhone && els.forgotPhone.value) || '').trim();
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        const res = await store.requestPasswordResetOtp(phone);
+        forgotState.phone = phone;
+        forgotState.resetToken = '';
+        if (els.forgotPhoneDisplay) els.forgotPhoneDisplay.textContent = phone;
+        if (els.forgotOtpInput) els.forgotOtpInput.value = '';
+        showForgotInfo(res.message);
+        showForgotDemoSms(res.demoOtp || '');
+        startForgotCountdown(res.expiresInSeconds || 300, res.cooldownSeconds || 60);
+        setForgotStep(2);
+        if (els.forgotOtpInput) els.forgotOtpInput.focus();
+      } catch (err) {
+        if (err && err.cooldownSeconds) {
+          forgotState.resendAvailableAt = Date.now() + err.cooldownSeconds * 1000;
+          updateForgotCountdown();
+        }
+        showForgotError((err && err.message) || 'ไม่สามารถส่งรหัส OTP ได้');
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+    };
+
+    const handleVerifyForgotOtp = async () => {
+      showForgotError('');
+      const otp = String((els.forgotOtpInput && els.forgotOtpInput.value) || '').trim();
+      if (els.forgotVerifyOtpBtn) els.forgotVerifyOtpBtn.disabled = true;
+      try {
+        const res = await store.verifyPasswordResetOtp(forgotState.phone, otp);
+        forgotState.resetToken = res.resetToken;
+        stopForgotTimers();
+        showForgotInfo('');
+        showForgotDemoSms('');
+        setForgotStep(3);
+        if (els.forgotNewPassword) els.forgotNewPassword.focus();
+      } catch (err) {
+        showForgotError((err && err.message) || 'รหัส OTP ไม่ถูกต้องหรือหมดอายุแล้ว');
+      } finally {
+        if (els.forgotVerifyOtpBtn) els.forgotVerifyOtpBtn.disabled = false;
+      }
     };
 
     if (els.openForgotBtn) {
       els.openForgotBtn.addEventListener('click', () => {
+        stopForgotTimers();
+        forgotState.phone = '';
+        forgotState.resetToken = '';
         showForgotError('');
+        showForgotInfo('');
+        showForgotDemoSms('');
         if (els.forgotForm) els.forgotForm.reset();
-        const typedIdent = String((els.loginIdentifier && els.loginIdentifier.value) || '').trim();
-        if (typedIdent.includes('@') && els.forgotEmail) {
-          els.forgotEmail.value = typedIdent;
-        } else if (typedIdent && els.forgotStudentId) {
-          els.forgotStudentId.value = typedIdent;
-        }
+        setForgotStep(1);
         if (els.forgotModal) els.forgotModal.classList.remove('hidden');
+        if (els.forgotPhone) els.forgotPhone.focus();
       });
     }
     if (els.closeForgotBtn) els.closeForgotBtn.addEventListener('click', closeForgotModal);
     if (els.cancelForgotBtn) els.cancelForgotBtn.addEventListener('click', closeForgotModal);
 
+    if (els.forgotChangePhoneBtn) {
+      els.forgotChangePhoneBtn.addEventListener('click', () => {
+        stopForgotTimers();
+        showForgotError('');
+        showForgotInfo('');
+        showForgotDemoSms('');
+        setForgotStep(1);
+        if (els.forgotPhone) els.forgotPhone.focus();
+      });
+    }
+
+    if (els.forgotSendOtpBtn) {
+      els.forgotSendOtpBtn.addEventListener('click', () => handleSendForgotOtp(els.forgotSendOtpBtn));
+    }
+    if (els.forgotResendOtpBtn) {
+      els.forgotResendOtpBtn.addEventListener('click', () => handleSendForgotOtp(els.forgotResendOtpBtn));
+    }
+    if (els.forgotVerifyOtpBtn) {
+      els.forgotVerifyOtpBtn.addEventListener('click', handleVerifyForgotOtp);
+    }
+    if (els.forgotDoneLoginBtn) {
+      els.forgotDoneLoginBtn.addEventListener('click', () => {
+        closeForgotModal();
+        if (els.loginPassword) {
+          els.loginPassword.value = '';
+        }
+        if (els.loginIdentifier) {
+          els.loginIdentifier.focus();
+        }
+      });
+    }
+
     if (els.forgotForm) {
       els.forgotForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (forgotState.step === 1) {
+          await handleSendForgotOtp(els.forgotSendOtpBtn);
+          return;
+        }
+        if (forgotState.step === 2) {
+          await handleVerifyForgotOtp();
+          return;
+        }
+        if (forgotState.step !== 3) return;
+
         showForgotError('');
         const newPw = els.forgotNewPassword.value;
         const confirmPw = els.forgotConfirmPassword.value;
+        if (newPw.length < 6) {
+          showForgotError('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+          els.forgotNewPassword.focus();
+          return;
+        }
         if (newPw !== confirmPw) {
           showForgotError('รหัสผ่านใหม่และยืนยันรหัสผ่านไม่ตรงกัน');
           els.forgotConfirmPassword.focus();
           return;
         }
-        const submitBtn = document.getElementById('forgot-submit-btn');
-        if (submitBtn) submitBtn.disabled = true;
+        if (els.forgotSubmitBtn) els.forgotSubmitBtn.disabled = true;
         try {
-          const resetEmail = String(els.forgotEmail.value || '').trim().toLowerCase();
-          await store.resetStudentPassword({
-            email: resetEmail,
-            studentId: els.forgotStudentId.value,
-            phone: els.forgotPhone.value,
+          await store.completePasswordResetWithOtp({
+            phone: forgotState.phone,
+            resetToken: forgotState.resetToken,
             newPassword: newPw
           });
-          closeForgotModal();
-          if (els.loginIdentifier) els.loginIdentifier.value = resetEmail;
-          if (els.loginPassword) {
-            els.loginPassword.value = '';
-            els.loginPassword.focus();
-          }
+          forgotState.resetToken = '';
+          showForgotInfo('');
+          showForgotDemoSms('');
+          setForgotStep(4);
           U.showToast('ตั้งรหัสผ่านใหม่เรียบร้อยแล้ว สามารถเข้าสู่ระบบได้ทันที', 'success');
         } catch (err) {
           showForgotError((err && err.message) || 'ไม่สามารถตั้งรหัสผ่านใหม่ได้');
         } finally {
-          if (submitBtn) submitBtn.disabled = false;
+          if (els.forgotSubmitBtn) els.forgotSubmitBtn.disabled = false;
         }
       });
     }
