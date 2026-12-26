@@ -1,21 +1,22 @@
 @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@300;400;500;600;700&display=swap');
 
 :root {
-  --blue-950: #091b47;
-  --blue-900: #0f2c6b;
-  --blue-800: #1e3a8a;
+  --blue-950: #0a1838;
+  --blue-900: #102a63;
+  --blue-800: #173a82;
   --blue-700: #1d4ed8;
   --blue-600: #2563eb;
   --blue-500: #3b82f6;
+  --blue-400: #60a5fa;
   --blue-200: #bfdbfe;
   --blue-100: #dbeafe;
   --blue-50: #eff6ff;
 
-  --bg-page: #f3f7ff;
+  --bg-page: #f1f5fb;
   --surface: #ffffff;
-  --surface-soft: #f8fbff;
-  --border: #dce7f9;
-  --border-strong: #bfd4f6;
+  --surface-soft: #f6f9ff;
+  --border: #dbe6f7;
+  --border-strong: #bfd3f5;
 
   --text-main: #0f172a;
   --text-secondary: #334155;
@@ -33,12 +34,12 @@
   --danger-text: #b91c1c;
   --danger-border: #fecaca;
 
-  --shadow-sm: 0 2px 8px rgba(15, 44, 107, 0.06);
-  --shadow-md: 0 10px 28px rgba(15, 44, 107, 0.09);
-  --shadow-lg: 0 20px 45px rgba(15, 44, 107, 0.14);
+  --shadow-sm: 0 3px 10px rgba(10, 24, 56, 0.05);
+  --shadow-md: 0 12px 30px rgba(10, 24, 56, 0.09);
+  --shadow-lg: 0 20px 48px rgba(10, 24, 56, 0.14);
 
   --radius-sm: 10px;
-  --radius-md: 14px;
+  --radius-md: 15px;
   --radius-lg: 20px;
   --radius-pill: 999px;
 }
@@ -549,12 +550,13 @@ textarea.form-control {
 }
 
 /* =========================================
-   แถบนำทางด้านบน (หน้านักศึกษา)
+   แถบนำทางด้านบน (หน้านักศึกษา - ธีมขาวตัดน้ำเงินสะอาดตา)
    ========================================= */
 .topbar {
-  background: linear-gradient(90deg, var(--blue-950) 0%, var(--blue-800) 55%, var(--blue-700) 100%);
-  color: #ffffff;
-  box-shadow: 0 4px 18px rgba(9, 27, 71, 0.16);
+  background: #ffffff;
+  color: var(--blue-950);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 4px 18px rgba(10, 24, 56, 0.05);
   position: sticky;
   top: 0;
   z-index: 40;
@@ -582,12 +584,13 @@ textarea.form-control {
   font-size: 1.12rem;
   font-weight: 700;
   line-height: 1.25;
+  color: var(--blue-950);
 }
 
 .topbar-brand-text p {
   margin: 0;
   font-size: 0.78rem;
-  color: rgba(255, 255, 255, 0.84);
+  color: var(--text-muted);
 }
 
 .topbar-user {
@@ -600,9 +603,10 @@ textarea.form-control {
   display: flex;
   align-items: center;
   gap: 9px;
-  background: rgba(255, 255, 255, 0.13);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  padding: 4px 12px 4px 5px;
+  background: var(--blue-50);
+  border: 1px solid var(--blue-200);
+  color: var(--blue-950);
+  padding: 4px 13px 4px 5px;
   border-radius: var(--radius-pill);
 }
 
@@ -612,6 +616,7 @@ textarea.form-control {
   border-radius: 50%;
   object-fit: cover;
   background: #fff;
+  border: 1.5px solid var(--blue-200);
 }
 
 .user-pill-info {
@@ -621,11 +626,24 @@ textarea.form-control {
 .user-pill-name {
   font-size: 0.84rem;
   font-weight: 600;
+  color: var(--blue-950);
 }
 
 .user-pill-id {
   font-size: 0.72rem;
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--text-muted);
+}
+
+.topbar .btn-ghost-white {
+  background: var(--blue-50);
+  color: var(--blue-800);
+  border-color: var(--blue-200);
+}
+
+.topbar .btn-ghost-white:hover:not(:disabled) {
+  background: var(--blue-100);
+  border-color: var(--blue-400);
+  color: var(--blue-900);
 }
 
 /* =========================================
@@ -646,16 +664,49 @@ textarea.form-control {
 }
 
 .student-summary-banner {
-  background: linear-gradient(135deg, var(--blue-900) 0%, var(--blue-700) 68%, var(--blue-600) 100%);
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(128deg, #091738 0%, #102a63 54%, #1d4ed8 100%);
   color: #ffffff;
   border-radius: var(--radius-lg);
-  padding: 26px;
+  padding: 26px 28px;
   display: grid;
   grid-template-columns: 1.2fr 1fr;
   gap: 24px;
   align-items: center;
-  box-shadow: var(--shadow-md);
+  box-shadow: 0 14px 34px rgba(10, 24, 56, 0.16);
   margin-bottom: 24px;
+}
+
+.student-summary-banner::before {
+  content: "";
+  position: absolute;
+  right: -60px;
+  top: -80px;
+  width: 280px;
+  height: 280px;
+  border-radius: 36px;
+  background: linear-gradient(135deg, rgba(96, 165, 250, 0.24), rgba(255, 255, 255, 0.04));
+  transform: rotate(24deg);
+  pointer-events: none;
+}
+
+.student-summary-banner::after {
+  content: "";
+  position: absolute;
+  left: -40px;
+  bottom: -110px;
+  width: 220px;
+  height: 220px;
+  border-radius: 32px;
+  background: linear-gradient(45deg, rgba(37, 99, 235, 0.28), rgba(255, 255, 255, 0.03));
+  transform: rotate(-18deg);
+  pointer-events: none;
+}
+
+.student-summary-banner > * {
+  position: relative;
+  z-index: 1;
 }
 
 .student-profile-hero {
@@ -769,15 +820,16 @@ textarea.form-control {
 }
 
 .nav-pill-btn:hover {
-  border-color: var(--blue-500);
+  border-color: var(--blue-400);
   color: var(--blue-700);
+  background: var(--blue-50);
 }
 
 .nav-pill-btn.active {
-  background: var(--blue-700);
+  background: linear-gradient(135deg, var(--blue-600), var(--blue-700));
   color: #ffffff;
-  border-color: var(--blue-700);
-  box-shadow: 0 4px 12px rgba(29, 78, 216, 0.22);
+  border-color: transparent;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
 }
 
 .toolbar {
@@ -813,6 +865,7 @@ textarea.form-control {
 .activity-card {
   background: var(--surface);
   border: 1px solid var(--border);
+  border-top: 3px solid var(--blue-600);
   border-radius: var(--radius-md);
   padding: 20px;
   display: flex;
@@ -823,9 +876,10 @@ textarea.form-control {
 }
 
 .activity-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
   box-shadow: var(--shadow-md);
   border-color: var(--blue-200);
+  border-top-color: var(--blue-700);
 }
 
 .activity-card-head {
@@ -946,7 +1000,7 @@ textarea.form-control {
 }
 
 .data-table thead {
-  background: var(--blue-50);
+  background: #eef4ff;
   border-bottom: 1.5px solid var(--border);
 }
 
@@ -1019,24 +1073,55 @@ textarea.form-control {
 }
 
 /* =========================================
-   หน้าต่างแอดมิน (แยกออกจากหน้านักศึกษา)
+   หน้าต่างแอดมิน (ธีมสีน้ำเงิน-ขาวตามสไตล์ PKRU)
    ========================================= */
 .admin-login-page {
+  position: relative;
+  overflow: hidden;
   min-height: 100vh;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: linear-gradient(155deg, var(--blue-950) 0%, var(--blue-800) 50%, var(--blue-600) 100%);
+  background: linear-gradient(145deg, #081533 0%, #102a63 52%, #1d4ed8 100%);
+}
+
+.admin-login-page::before {
+  content: "";
+  position: fixed;
+  left: -120px;
+  bottom: -140px;
+  width: 420px;
+  height: 420px;
+  border-radius: 56px;
+  background: linear-gradient(45deg, rgba(37, 99, 235, 0.36), rgba(255, 255, 255, 0.08));
+  transform: rotate(22deg);
+  pointer-events: none;
+}
+
+.admin-login-page::after {
+  content: "";
+  position: fixed;
+  right: -110px;
+  top: -130px;
+  width: 380px;
+  height: 380px;
+  border-radius: 52px;
+  background: linear-gradient(225deg, rgba(191, 219, 254, 0.22), rgba(37, 99, 235, 0.12));
+  transform: rotate(-18deg);
+  pointer-events: none;
 }
 
 .admin-login-card {
+  position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 440px;
   background: #ffffff;
   border-radius: 22px;
   padding: 34px 30px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(191, 219, 254, 0.65);
+  box-shadow: 0 24px 60px rgba(8, 21, 51, 0.34);
   transition: max-width 0.2s ease;
 }
 
@@ -1072,15 +1157,27 @@ textarea.form-control {
 }
 
 .admin-sidebar {
-  background: linear-gradient(180deg, var(--blue-950) 0%, var(--blue-900) 100%);
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background-color: #091738;
+  background-image:
+    linear-gradient(155deg, transparent 78%, rgba(255, 255, 255, 0.14) 78.3%, rgba(191, 219, 254, 0.06) 86%, transparent 86.3%),
+    linear-gradient(20deg, rgba(37, 99, 235, 0.42) 0%, rgba(29, 78, 216, 0.24) 15%, transparent 15.4%),
+    linear-gradient(180deg, #091738 0%, #0f275c 62%, #133172 100%);
   color: #ffffff;
   padding: 22px 16px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  position: sticky;
-  top: 0;
-  height: 100vh;
+  box-shadow: 4px 0 24px rgba(10, 24, 56, 0.14);
+}
+
+.admin-sidebar > div {
+  position: relative;
+  z-index: 1;
 }
 
 .sidebar-brand {
@@ -1116,7 +1213,7 @@ textarea.form-control {
   text-align: left;
   border: none;
   background: transparent;
-  color: rgba(255, 255, 255, 0.84);
+  color: rgba(235, 243, 255, 0.86);
   padding: 12px 14px;
   border-radius: 12px;
   font-size: 0.92rem;
@@ -1129,18 +1226,18 @@ textarea.form-control {
 }
 
 .sidebar-link:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.11);
   color: #ffffff;
 }
 
 .sidebar-link.active {
-  background: #ffffff;
-  color: var(--blue-900);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  background: linear-gradient(135deg, var(--blue-600) 0%, var(--blue-700) 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.38);
 }
 
 .sidebar-count {
-  background: #dc2626;
+  background: #ef4444;
   color: #ffffff;
   font-size: 0.72rem;
   padding: 2px 7px;
@@ -1161,26 +1258,73 @@ textarea.form-control {
 }
 
 .admin-header {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(125deg, #091738 0%, #123174 60%, #1d4ed8 100%);
+  color: #ffffff;
+  border-radius: var(--radius-lg);
+  padding: 22px 26px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
   margin-bottom: 22px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
+  box-shadow: 0 12px 30px rgba(10, 24, 56, 0.14);
+}
+
+.admin-header::after {
+  content: "";
+  position: absolute;
+  right: -45px;
+  top: -70px;
+  width: 240px;
+  height: 240px;
+  border-radius: 34px;
+  background: linear-gradient(135deg, rgba(191, 219, 254, 0.2), rgba(255, 255, 255, 0.03));
+  transform: rotate(24deg);
+  pointer-events: none;
+}
+
+.admin-header > * {
+  position: relative;
+  z-index: 1;
 }
 
 .admin-header h1 {
-  margin: 0 0 3px;
+  margin: 0 0 4px;
   font-size: 1.48rem;
-  color: var(--blue-950);
+  color: #ffffff;
 }
 
 .admin-header p {
   margin: 0;
   font-size: 0.88rem;
-  color: var(--text-muted);
+  color: rgba(226, 238, 255, 0.88);
+}
+
+.admin-header .badge-blue {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+.admin-header .btn-secondary {
+  background: rgba(255, 255, 255, 0.96);
+  color: var(--blue-900);
+  border-color: rgba(255, 255, 255, 0.96);
+}
+
+.admin-header .btn-secondary:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: var(--blue-950);
+}
+
+.admin-header .btn-primary {
+  background: linear-gradient(135deg, #3b82f6, #2563eb);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.35);
 }
 
 .stats-grid {
@@ -1191,12 +1335,44 @@ textarea.form-control {
 }
 
 .stat-card {
+  position: relative;
+  overflow: hidden;
   background: #ffffff;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 18px 20px;
   box-shadow: var(--shadow-sm);
   border-left: 4px solid var(--blue-600);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.stat-card::after {
+  content: "";
+  position: absolute;
+  right: -24px;
+  bottom: -28px;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, rgba(37, 99, 235, 0.09), rgba(219, 234, 254, 0.28));
+  pointer-events: none;
+}
+
+.stat-card:nth-child(2) {
+  border-left-color: #0284c7;
+}
+
+.stat-card:nth-child(3) {
+  border-left-color: #059669;
+}
+
+.stat-card:nth-child(4) {
+  border-left-color: #1e40af;
 }
 
 .stat-label {
@@ -1207,9 +1383,9 @@ textarea.form-control {
 
 .stat-value {
   margin-top: 6px;
-  font-size: 1.8rem;
+  font-size: 1.95rem;
   font-weight: 700;
-  color: var(--blue-900);
+  color: var(--blue-950);
   line-height: 1.15;
 }
 
@@ -1745,6 +1921,12 @@ textarea.form-control {
   .topbar-inner {
     flex-wrap: wrap;
   }
+  .admin-main {
+    padding: 18px 16px 40px;
+  }
+  .admin-header {
+    padding: 18px 20px;
+  }
   .avatar-uploader-card {
     flex-direction: column;
     text-align: center;
@@ -1756,5 +1938,92 @@ textarea.form-control {
   .cal-event-chip {
     font-size: 0.68rem;
     padding: 2px 4px;
+  }
+}
+
+
+/* =========================================
+   OTP Stepper & Demo SMS Banner
+   ========================================= */
+.otp-stepper {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.otp-step {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 6px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.otp-step span {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--border);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.otp-step.active {
+  background: var(--blue-50);
+  border-color: var(--blue-400);
+  color: var(--blue-800);
+}
+
+.otp-step.active span {
+  background: var(--blue-600);
+  color: #ffffff;
+}
+
+.otp-step.done {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success-text);
+}
+
+.otp-step.done span {
+  background: #059669;
+  color: #ffffff;
+}
+
+.otp-demo-box {
+  background: #fffbeb;
+  border: 1px dashed #f59e0b;
+  color: #92400e;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 0.84rem;
+  margin-bottom: 12px;
+  line-height: 1.5;
+}
+
+.otp-code-input {
+  text-align: center;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: 0.45em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (max-width: 540px) {
+  .otp-stepper {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
